@@ -2,5 +2,5 @@ node_modules/
 .wrangler/
 .dev.vars
 .dev.vars.*
-# wrangler.jsonc から wrangler types で作る (bun run typecheck が毎回作り直す)。
-worker-configuration.d.ts
+# cf workers types が作る型 (.cloudflare/types/、bun run typecheck が毎回作り直す) と、cf dev の手元の状態 (.cloudflare/state/)。
+.cloudflare/
