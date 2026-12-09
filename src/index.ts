@@ -5,19 +5,21 @@ import type { WaitUntil } from "./cache";
 import { cachedAjax, edgeCache } from "./cache";
 import { isCrawler } from "./crawler";
 import type { Embed } from "./embed";
-import { buildEmbed, buildOembed, buildUnavailableEmbed, renderHtml } from "./embed";
-import type { PageBody } from "./pixiv";
+import { buildEmbed, buildOembed, buildUnavailableEmbed, isAllAges, renderHtml } from "./embed";
+import type { IllustBody, PageBody } from "./pixiv";
 import { fetchIllust, fetchPages, isIllustId, PIXIV_ORIGIN, UPSTREAM_HEADERS } from "./pixiv";
-import { isAllowedPximgPath, PROXY_PREFIX, PXIMG_ORIGIN } from "./proxy";
+import { ALLOWED_IMAGE_TYPES, illustIdFromPath, PROXY_PREFIX, PXIMG_ORIGIN } from "./proxy";
 
 // 作品情報は変わりにくいが、削除や非公開への切り替えに追従できるよう短めにする。
 const AJAX_TTL_SECONDS = 600;
 // 同じ URL の master1200 の画像は差し替えられないので長く保存する。
 const IMAGE_TTL_SECONDS = 86_400;
+// 画像の取得は Discord のメディアプロキシが埋め込みの HTML とは別に行うので、作品情報より長く待つ。
+const IMAGE_TIMEOUT_MS = 8_000;
 
 const app = new Hono();
 
-// bun test の app.request() には ExecutionContext がないので、そのときは待ってから返す。
+// bun test の app.request() に ExecutionContext を渡さないときは、待たずに捨て、失敗だけを握りつぶす。
 function waitUntilOf(c: Context): WaitUntil {
   try {
     const ctx = c.executionCtx;
@@ -29,28 +31,32 @@ function waitUntilOf(c: Context): WaitUntil {
   }
 }
 
-async function loadEmbed(c: Context, id: string, page: number | null): Promise<Embed | null> {
-  const waitUntil = waitUntilOf(c);
-  const illust = await cachedAjax(
+async function loadIllust(c: Context, id: string): Promise<IllustBody | null> {
+  const result = await cachedAjax(
     `illust/${id}`,
     AJAX_TTL_SECONDS,
     () => fetchIllust(id),
-    waitUntil,
+    waitUntilOf(c),
   );
-  if (!illust.ok) return null;
+  return result.ok ? result.body : null;
+}
+
+async function loadEmbed(c: Context, id: string, page: number | null): Promise<Embed | null> {
+  const illust = await loadIllust(c, id);
+  if (illust === null) return null;
   let pages: PageBody[] | null = null;
-  // R-18 と R-18G は画像を出さないので、ページの一覧も取りに行かない。
-  if (illust.body.pageCount > 1 && illust.body.xRestrict === 0) {
+  // 全年齢でない作品は画像を出さないので、ページの一覧も取りに行かない。
+  if (illust.pageCount > 1 && isAllAges(illust)) {
     const result = await cachedAjax(
       `illust/${id}/pages`,
       AJAX_TTL_SECONDS,
       () => fetchPages(id),
-      waitUntil,
+      waitUntilOf(c),
     );
     // ページの一覧が取れなくても 1 枚目だけで埋め込みは作れる。
     pages = result.ok ? result.body : null;
   }
-  return buildEmbed(illust.body, pages, page);
+  return buildEmbed(illust, pages, page);
 }
 
 async function artwork(c: Context, id: string | undefined, pageParam: string | undefined) {
@@ -60,6 +66,8 @@ async function artwork(c: Context, id: string | undefined, pageParam: string | u
     if (!/^[1-9]\d{0,3}$/.test(pageParam)) return c.notFound();
     page = Number(pageParam);
   }
+  // 同じ URL でもクローラと人で応答が違うので、HTTP のキャッシュが取り違えないよう明示する。
+  c.header("Vary", "User-Agent");
   if (!isCrawler(c.req.header("User-Agent"))) {
     return c.redirect(`${PIXIV_ORIGIN}/artworks/${id}`, 302);
   }
@@ -88,24 +96,43 @@ app.get("/member_illust.php", (c) => artwork(c, c.req.query("illust_id"), undefi
 app.get("/oembed", async (c) => {
   const id = c.req.query("id");
   if (id === undefined || !isIllustId(id)) return c.json({ error: "invalid id" }, 400);
-  const embed = await loadEmbed(c, id, null);
-  if (embed === null) return c.json({ error: "not found" }, 404);
+  const illust = await loadIllust(c, id);
+  if (illust === null) return c.json({ error: "not found" }, 404);
   c.header("Cache-Control", "public, max-age=300");
-  return c.json(buildOembed(embed));
+  return c.json(buildOembed(illust));
 });
 
 app.get(`${PROXY_PREFIX}*`, async (c) => {
   const path = c.req.path.slice(PROXY_PREFIX.length);
-  if (!isAllowedPximgPath(path)) return c.notFound();
+  const id = illustIdFromPath(path);
+  if (id === null) return c.notFound();
+  // path を知っていれば年齢制限のある作品の画像も取れてしまうので、作品が全年齢であることを毎回確認する。
+  // 作品情報は Cache API に入っているので、埋め込みの直後の画像の取得では pixiv を呼び直さない。
+  const illust = await loadIllust(c, id);
+  if (illust === null || !isAllAges(illust)) return c.notFound();
 
   const cache = edgeCache();
   const cacheKey = `${new URL(c.req.url).origin}${PROXY_PREFIX}${path}`;
   const hit = await cache?.match(cacheKey);
   if (hit !== undefined) return hit;
 
-  const upstream = await fetch(`${PXIMG_ORIGIN}/${path}`, { headers: UPSTREAM_HEADERS });
-  const contentType = upstream.headers.get("Content-Type") ?? "";
-  if (upstream.status !== 200 || !contentType.startsWith("image/") || upstream.body === null) {
+  let upstream: Response;
+  try {
+    // リダイレクトに従うと許可していない host や path に届きうるので、従わずに失敗とする。
+    upstream = await fetch(`${PXIMG_ORIGIN}/${path}`, {
+      headers: UPSTREAM_HEADERS,
+      redirect: "manual",
+      signal: AbortSignal.timeout(IMAGE_TIMEOUT_MS),
+    });
+  } catch {
+    return c.text("Bad Gateway", 502);
+  }
+  const contentType = (upstream.headers.get("Content-Type") ?? "").split(";")[0]?.trim() ?? "";
+  if (
+    upstream.status !== 200 ||
+    !ALLOWED_IMAGE_TYPES.includes(contentType) ||
+    upstream.body === null
+  ) {
     await upstream.body?.cancel();
     return upstream.status === 404 ? c.notFound() : c.text("Bad Gateway", 502);
   }

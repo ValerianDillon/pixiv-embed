@@ -21,8 +21,8 @@ export interface Embed {
   title: string;
   description: string;
   url: string;
-  authorName: string;
-  authorUrl: string;
+  // 作者が分かる (oEmbed で作者行を出せる) とき true。
+  hasAuthor: boolean;
   publishedAt: string;
   images: EmbedImage[];
 }
@@ -48,7 +48,8 @@ function decodeEntities(text: string): string {
       return safeFromCodePoint(Number.parseInt(name.slice(2), 16), whole);
     }
     if (name.startsWith("#")) return safeFromCodePoint(Number.parseInt(name.slice(1), 10), whole);
-    return NAMED_ENTITIES[name.toLowerCase()] ?? whole;
+    const key = name.toLowerCase();
+    return Object.hasOwn(NAMED_ENTITIES, key) ? (NAMED_ENTITIES[key] ?? whole) : whole;
   });
 }
 
@@ -86,10 +87,16 @@ export function truncateBytes(text: string, maxBytes: number): string {
   return out + ellipsis;
 }
 
-function restrictionLabel(illust: IllustBody): string | null {
-  if (illust.xRestrict === 1) return "R-18";
-  if (illust.xRestrict === 2) return "R-18G";
-  return null;
+// 画像を出してよいのは xRestrict が 0 (全年齢) と分かっている作品だけである。
+export function isAllAges(illust: IllustBody): boolean {
+  return illust.xRestrict === 0;
+}
+
+function restrictionNote(illust: IllustBody): string | null {
+  if (isAllAges(illust)) return null;
+  if (illust.xRestrict === 1) return "R-18 作品のため画像は表示しない";
+  if (illust.xRestrict === 2) return "R-18G 作品のため画像は表示しない";
+  return "年齢制限のある作品のため画像は表示しない";
 }
 
 // pages は複数ページの作品の /pages の応答で、1 枚の作品か取得に失敗したときは null。
@@ -122,12 +129,12 @@ export function buildEmbed(
   pages: PageBody[] | null,
   page: number | null,
 ): Embed {
-  const restriction = restrictionLabel(illust);
+  const restriction = restrictionNote(illust);
   const { images, selectedPage: validPage } =
     restriction === null ? collectImages(illust, pages, page) : { images: [], selectedPage: null };
 
   const notes: string[] = [];
-  if (restriction !== null) notes.push(`${restriction} 作品のため画像は表示しない`);
+  if (restriction !== null) notes.push(restriction);
   if (illust.illustType === 2) notes.push("うごイラ (1 枚目の静止画)");
   if (illust.aiType === 2) notes.push("AI 生成作品");
   if (illust.pageCount > 1) {
@@ -147,23 +154,21 @@ export function buildEmbed(
     title: truncateBytes(illust.illustTitle, TITLE_MAX_BYTES),
     description: truncateBytes(parts.join("\n\n"), DESCRIPTION_MAX_BYTES),
     url: `${PIXIV_ORIGIN}/artworks/${illust.illustId}`,
-    authorName: illust.userName,
-    authorUrl: `${PIXIV_ORIGIN}/users/${illust.userId}`,
+    hasAuthor: true,
     publishedAt: illust.createDate,
     images,
   };
 }
 
 // 作品情報を取れなかったときの埋め込み。Discord は 2xx でないとプレビューを出さないので、理由と元の作品へのリンクを出す。
-// 未ログインで取れない作品 (R-18 の一部や要ログイン作品) もここに来る。
+// 削除や非公開の作品、未ログインで取れない作品、pixiv に届かないときがここに来る。
 export function buildUnavailableEmbed(id: string): Embed {
   return {
     id,
     title: `pixiv の作品 ${id}`,
     description: "作品情報を取得できなかった。削除・非公開か、ログインが要る作品の可能性がある。",
     url: `${PIXIV_ORIGIN}/artworks/${id}`,
-    authorName: "",
-    authorUrl: "",
+    hasAuthor: false,
     publishedAt: "",
     images: [],
   };
@@ -201,7 +206,7 @@ export function renderHtml(embed: Embed, origin: string): string {
       meta("property", "og:image:height", String(image.height)),
     );
   }
-  if (embed.authorName !== "") {
+  if (embed.hasAuthor) {
     const oembedUrl = `${origin}/oembed?id=${embed.id}`;
     tags.push(
       `<link rel="alternate" type="application/json+oembed" href="${escapeHtml(oembedUrl)}">`,
@@ -233,12 +238,13 @@ export interface OEmbed {
 }
 
 // Discord では oEmbed の author_name / author_url がプレビューに作者を出す唯一の方法である。
-export function buildOembed(embed: Embed): OEmbed {
+// 作者の情報は作品情報だけで決まるので、ページの一覧には頼らない。
+export function buildOembed(illust: IllustBody): OEmbed {
   return {
     version: "1.0",
     type: "link",
-    author_name: embed.authorName,
-    author_url: embed.authorUrl,
+    author_name: illust.userName,
+    author_url: `${PIXIV_ORIGIN}/users/${illust.userId}`,
     provider_name: "pixiv",
     provider_url: PIXIV_ORIGIN,
   };
