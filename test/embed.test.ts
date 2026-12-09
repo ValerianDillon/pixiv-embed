@@ -5,6 +5,9 @@ import {
   buildOembed,
   buildUnavailableEmbed,
   commentToText,
+  COMPONENT_EMBED_MAX_BYTES,
+  componentEmbedPayload,
+  escapeMarkdown,
   masterSize,
   renderHtml,
   truncateBytes,
@@ -151,7 +154,10 @@ describe("buildEmbed", () => {
     ]);
     expect(embed.title).toBe("縦に長い 2 枚の見本");
     expect(embed.url).toBe("https://www.pixiv.net/artworks/900000003");
-    expect(embed.hasAuthor).toBe(true);
+    expect(embed.author).toEqual({
+      name: "見本の作者 C",
+      url: "https://www.pixiv.net/users/900000103",
+    });
     expect(embed.description).toBe(
       "全 2 枚\n\n試験のために合成した、縦に長い 2 枚の作品の説明文です。\n\n#見本 #Test/Fixture #縦長(2 枚) #合成・データ #試験用",
     );
@@ -227,13 +233,13 @@ describe("buildEmbed", () => {
   });
 
   test.each([
-    [1, "R-18 作品のため画像は表示しない"],
-    [2, "R-18G 作品のため画像は表示しない"],
-    [3, "年齢制限のある作品のため画像は表示しない"],
-  ])("xRestrict %d の作品は画像を出さない", (xRestrict, note) => {
-    const embed = buildEmbed({ ...tall, xRestrict }, tallPages, 1);
-    expect(embed.images).toEqual([]);
-    expect(embed.description).toStartWith(`${note} · 全 2 枚\n\n試験のために合成した`);
+    [1, "R-18"],
+    [2, "R-18G"],
+    [3, "年齢制限あり"],
+  ])("xRestrict %d の作品も画像を出し、区分を説明の先頭に書く", (xRestrict, label) => {
+    const embed = buildEmbed({ ...tall, xRestrict }, tallPages, null);
+    expect(embed.images).toHaveLength(2);
+    expect(embed.description).toStartWith(`${label} · 全 2 枚\n\n試験のために合成した`);
   });
 
   test("AI 生成作品は説明に書く", () => {
@@ -303,6 +309,102 @@ describe("renderHtml", () => {
     expect(html).not.toContain("og:image");
     expect(html).not.toContain("oembed");
     expect(html).not.toContain("og:pubdate");
+  });
+});
+
+// renderHtml が出した Component Embed の JSON を取り出す。
+function componentOf(html: string): {
+  component: {
+    type: number;
+    accent_color: number;
+    components: { type: number; content?: string; items?: { media: { url: string } }[] }[];
+  };
+} {
+  const match =
+    /<script id="discord:component-embed" type="application\/json">(.*?)<\/script>/s.exec(html);
+  if (match?.[1] === undefined) throw new Error("component embed not found");
+  return JSON.parse(match[1]);
+}
+
+describe("Component Embed", () => {
+  test("11 枚以上の作品は、最初の 10 枚をギャラリーに出し、og:image は 4 枚のまま残す", () => {
+    const html = renderHtml(buildEmbed(many, manyPages, null), ORIGIN);
+    const { component } = componentOf(html);
+    expect(component.type).toBe(17);
+    expect(component.accent_color).toBe(0x00_96_fa);
+    const [text, gallery] = component.components;
+    expect(text?.type).toBe(10);
+    expect(text?.content).toStartWith(
+      "## [見本の表紙&裏表紙 \\(14 枚\\)](https://www.pixiv.net/artworks/900000002)\n[Sample\\-B](https://www.pixiv.net/users/900000102)\n\n全 14 枚 \\(最初の 10 枚を表示\\)\n\n",
+    );
+    expect(gallery?.type).toBe(12);
+    expect(gallery?.items?.map((item) => item.media.url)).toEqual(
+      Array.from({ length: 10 }, (_, i) => `${ORIGIN}${MANY_DIR}/900000002_p${i}_master1200.jpg`),
+    );
+    expect(html.match(/property="og:image"/g)).toHaveLength(4);
+    expect(html).toContain('content="全 14 枚 (最初の 4 枚を表示)');
+  });
+
+  test("ページ番号を指定するとギャラリーもその 1 枚だけにする", () => {
+    const { component } = componentOf(renderHtml(buildEmbed(many, manyPages, 5), ORIGIN));
+    expect(component.components[1]?.items).toEqual([
+      { media: { url: `${ORIGIN}${MANY_DIR}/900000002_p4_master1200.jpg` } },
+    ]);
+  });
+
+  test("画像の無い作品はギャラリーを置かない", () => {
+    const embed = buildEmbed({ ...ugoira, urls: { regular: null } }, null, null);
+    expect(componentOf(renderHtml(embed, ORIGIN)).component.components).toHaveLength(1);
+  });
+
+  test("<script> を閉じうる文字を JSON の中に生で置かない", () => {
+    const embed = buildEmbed(
+      { ...ugoira, illustTitle: "</script><b>&", illustComment: "a\u2028b" },
+      null,
+      null,
+    );
+    const html = renderHtml(embed, ORIGIN);
+    const payload = componentEmbedPayload(embed, ORIGIN) ?? "";
+    expect(payload).not.toMatch(/[<>&\u2028\u2029]/);
+    expect(html.match(/<\/script>/g)).toHaveLength(1);
+    expect(componentOf(html).component.components[0]?.content).toContain(
+      "## [\\</script\\>\\<b\\>&]",
+    );
+  });
+
+  test("JSON が 3000 バイトを超えるときは本文を短くして収める", () => {
+    const embed = buildEmbed(
+      { ...many, illustComment: "<".repeat(2000), tags: { tags: [] } },
+      manyPages,
+      null,
+    );
+    const payload = componentEmbedPayload(embed, ORIGIN) ?? "";
+    expect(new TextEncoder().encode(payload).length).toBeLessThanOrEqual(COMPONENT_EMBED_MAX_BYTES);
+    const content = componentOf(renderHtml(embed, ORIGIN)).component.components[0]?.content ?? "";
+    expect(content).toStartWith("## [見本の表紙&裏表紙");
+    expect(content).toEndWith("…");
+    expect(content.length).toBeLessThan(escapeMarkdown(embed.galleryText).length);
+  });
+
+  test("本文を空にしても収まらないほど origin が長ければ、Component Embed を出さない", () => {
+    const longOrigin = `https://${"a".repeat(300)}.example`;
+    const embed = buildEmbed(many, manyPages, null);
+    expect(componentEmbedPayload(embed, longOrigin)).toBeNull();
+    expect(renderHtml(embed, longOrigin)).not.toContain("discord:component-embed");
+  });
+
+  test("取得できなかった作品には出さない", () => {
+    expect(renderHtml(buildUnavailableEmbed("123"), ORIGIN)).not.toContain(
+      "discord:component-embed",
+    );
+  });
+});
+
+describe("escapeMarkdown", () => {
+  test("書式の記号を打ち消し、文中の URL はそのまま残す", () => {
+    expect(escapeMarkdown("a_b *c* [d](e) #tag > x https://example.com/a_b-c?q=1 end_")).toBe(
+      "a\\_b \\*c\\* \\[d\\]\\(e\\) \\#tag \\> x https://example.com/a_b-c?q=1 end\\_",
+    );
   });
 });
 

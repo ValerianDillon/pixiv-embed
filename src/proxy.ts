@@ -6,18 +6,13 @@ export const PXIMG_ORIGIN = "https://i.pximg.net";
 export const PROXY_PREFIX = "/img/";
 
 const ALLOWED_PATH =
-  /^img-master\/img\/\d{4}\/\d{2}\/\d{2}\/\d{2}\/\d{2}\/\d{2}\/([1-9]\d{0,11})(?:_p\d{1,4})?_master1200\.(?:jpg|png)$/;
+  /^img-master\/img\/\d{4}\/\d{2}\/\d{2}\/\d{2}\/\d{2}\/\d{2}\/[1-9]\d{0,11}(?:_p\d{1,4})?_master1200\.(?:jpg|png)$/;
 
 // 代理取得で返してよい画像の形式。master1200 は jpg か png である。
 export const ALLOWED_IMAGE_TYPES: readonly string[] = ["image/jpeg", "image/png"];
 
 export function isAllowedPximgPath(path: string): boolean {
   return ALLOWED_PATH.test(path);
-}
-
-// 許す path から作品 ID を取り出す。許さない path は null。
-export function illustIdFromPath(path: string): string | null {
-  return ALLOWED_PATH.exec(path)?.[1] ?? null;
 }
 
 // pixiv の ajax が返した画像の URL を、このサービスの代理取得の path に変える。許さない URL は null。

@@ -5,7 +5,7 @@ import type { WaitUntil } from "./cache";
 import { cachedAjax, edgeCache, matchOrMiss } from "./cache";
 import { isCrawler } from "./crawler";
 import type { Embed } from "./embed";
-import { buildEmbed, buildOembed, buildUnavailableEmbed, isAllAges, renderHtml } from "./embed";
+import { buildEmbed, buildOembed, buildUnavailableEmbed, renderHtml } from "./embed";
 import type { IllustBody, PageBody } from "./pixiv";
 import {
   fetchIllust,
@@ -13,25 +13,31 @@ import {
   isIllustId,
   parseIllustFor,
   parsePages,
+  parseSessions,
   PIXIV_ORIGIN,
   UPSTREAM_HEADERS,
 } from "./pixiv";
-import { ALLOWED_IMAGE_TYPES, illustIdFromPath, PROXY_PREFIX, PXIMG_ORIGIN } from "./proxy";
+import { ALLOWED_IMAGE_TYPES, isAllowedPximgPath, PROXY_PREFIX, PXIMG_ORIGIN } from "./proxy";
 
 // 作品情報は変わりにくいが、削除や非公開への切り替えに追従できるよう短めにする。
 const AJAX_TTL_SECONDS = 600;
-// 同じ URL の master1200 の画像は差し替えられないので、Worker の Cache API には長く保存する。
+// 同じ URL の master1200 の画像は差し替えられないので、Worker の Cache API にもクライアントにも長く保存させる。
 const IMAGE_TTL_SECONDS = 86_400;
-// ブラウザや途中の HTTP のキャッシュは Worker を通らずに使い回すので、作品が後から年齢制限ありに変わっても
-// 古い画像が出続けないよう、作品情報の保存と同じ長さにとどめる。
-const IMAGE_CLIENT_TTL_SECONDS = 600;
 // 画像の取得は Discord のメディアプロキシが埋め込みの HTML とは別に行うので、作品情報より長く待つ。
 const IMAGE_TIMEOUT_MS = 8_000;
 
-const app = new Hono();
+// PIXIV_COOKIES は secret で、cloudflare.config.ts から作る型には出ないので、ここで宣言する。
+type Bindings = { PIXIV_COOKIES?: string };
+type AppContext = Context<{ Bindings: Bindings }>;
+
+const app = new Hono<{ Bindings: Bindings }>();
+
+function sessionsOf(c: AppContext): string[] {
+  return parseSessions(c.env?.PIXIV_COOKIES);
+}
 
 // bun test の app.request() に ExecutionContext を渡さないときは、待たずに捨て、失敗だけを握りつぶす。
-function waitUntilOf(c: Context): WaitUntil {
+function waitUntilOf(c: AppContext): WaitUntil {
   try {
     const ctx = c.executionCtx;
     return (promise) => ctx.waitUntil(promise);
@@ -42,11 +48,11 @@ function waitUntilOf(c: Context): WaitUntil {
   }
 }
 
-async function loadIllust(c: Context, id: string): Promise<IllustBody | null> {
+async function loadIllust(c: AppContext, id: string): Promise<IllustBody | null> {
   const result = await cachedAjax(
     `illust/${id}`,
     AJAX_TTL_SECONDS,
-    () => fetchIllust(id),
+    () => fetchIllust(id, sessionsOf(c)),
     parseIllustFor(id),
     waitUntilOf(c),
   );
@@ -55,7 +61,7 @@ async function loadIllust(c: Context, id: string): Promise<IllustBody | null> {
 
 // complete は、取りに行った情報がすべて取れたかを表す。取れなかった分を補った埋め込みは、HTTP のキャッシュに残さない。
 async function loadEmbed(
-  c: Context,
+  c: AppContext,
   id: string,
   page: number | null,
 ): Promise<{ embed: Embed; complete: boolean }> {
@@ -63,12 +69,11 @@ async function loadEmbed(
   if (illust === null) return { embed: buildUnavailableEmbed(id), complete: false };
   let pages: PageBody[] | null = null;
   let complete = true;
-  // 全年齢でない作品は画像を出さないので、ページの一覧も取りに行かない。
-  if (illust.pageCount > 1 && isAllAges(illust)) {
+  if (illust.pageCount > 1) {
     const result = await cachedAjax(
       `illust/${id}/pages`,
       AJAX_TTL_SECONDS,
-      () => fetchPages(id),
+      () => fetchPages(id, sessionsOf(c)),
       parsePages,
       waitUntilOf(c),
     );
@@ -79,7 +84,7 @@ async function loadEmbed(
   return { embed: buildEmbed(illust, pages, page), complete };
 }
 
-async function artwork(c: Context, id: string | undefined, pageParam: string | undefined) {
+async function artwork(c: AppContext, id: string | undefined, pageParam: string | undefined) {
   if (id === undefined || !isIllustId(id)) return c.notFound();
   let page: number | null = null;
   if (pageParam !== undefined) {
@@ -126,19 +131,15 @@ function clientInit(contentType: string): ResponseInit {
   return {
     headers: {
       "Content-Type": contentType,
-      "Cache-Control": `public, max-age=${IMAGE_CLIENT_TTL_SECONDS}`,
+      "Cache-Control": `public, max-age=${IMAGE_TTL_SECONDS}`,
     },
   };
 }
 
 app.get(`${PROXY_PREFIX}*`, async (c) => {
   const path = c.req.path.slice(PROXY_PREFIX.length);
-  const id = illustIdFromPath(path);
-  if (id === null) return c.notFound();
-  // path を知っていれば年齢制限のある作品の画像も取れてしまうので、作品が全年齢であることを毎回確認する。
-  // 作品情報は Cache API に入っているので、埋め込みの直後の画像の取得では pixiv を呼び直さない。
-  const illust = await loadIllust(c, id);
-  if (illust === null || !isAllAges(illust)) return c.notFound();
+  // 許す path (埋め込みに使う縮小版) だけを中継する。作品情報は確認しない。年齢で絞らないので、確認する理由が無い。
+  if (!isAllowedPximgPath(path)) return c.notFound();
 
   const cache = edgeCache();
   const cacheKey = `${new URL(c.req.url).origin}${PROXY_PREFIX}${path}`;
