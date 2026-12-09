@@ -10,7 +10,7 @@ pixiv-embed は、作品の縮小版 (長辺 1200px) を切り抜かずに最大
 
 ## 特徴
 
-- 縦長の作品も切り抜かずに出し、複数ページの作品は最初の 4 枚を Discord のギャラリーで並べる。
+- 縦長の作品も切り抜かずに出し、複数ページの作品は最大 4 枚を Discord のギャラリーで並べる。
 - 作者名と作者ページへのリンクを oEmbed で出す。Discord では oEmbed がプレビューに作者を出す唯一の方法である。
 - 説明には、補足 (全ページ数、うごイラ、AI 生成、R-18)、作品の説明文、`#タグ` の順に並べ、Discord の上限の 350 バイトで切る。
 - 人のブラウザで開くと pixiv の作品ページへ 302 で移るので、差し替えた URL をそのままリンクとしても使える。
@@ -86,7 +86,7 @@ Discord はプレビューを約 30 分キャッシュするので、表示を�
 ```bash
 mise install
 bun install      # 依存と、lefthook の git hook を入れる
-mise run check   # format の確認、型検査、lint、Markdown の lint、テストの全部 (CI と同じ)
+mise run check   # format の確認、型検査、lint、Markdown の lint、テスト (CI の check の job と同じ)
 bun run dev      # cf dev で http://localhost:8787 に起動する
 ```
 

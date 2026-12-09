@@ -7,7 +7,7 @@ pixiv の作品 URL を Discord に貼ったときに埋め込みを出す Cloud
 
 ```bash
 mise install && bun install   # ツールと依存 (lefthook の hook も入る)
-mise run check                # format の確認、型検査、lint、試験、Markdown の lint (CI と同じ)
+mise run check                # format の確認、型検査、lint、試験、Markdown の lint (CI の check の job と同じ)
 bun run dev                   # cf dev で http://localhost:8787 に起動する
 bun run format && bun run format:md   # oxfmt と markdownlint-cli2 --fix
 bun run deploy                # cf deploy。初回は持ち主の bunx --no-install cf auth login が要る
