@@ -88,18 +88,14 @@ curl -A 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)' "htt
 ## 配置
 
 `cloudflare.config.ts` は workers.dev のサブドメインだけで動かす設定である (独自ドメインは決めていない)。
-配置は、main を最新にし、「開発」の `mise install` と `bun install` で固定したバージョンの `cf` を入れてから行う。
-`cf` は wrangler のログインを使わないので、初めて配置する前に `cf` でログインする。
-ここではブラウザで承認する方法を使う (API token を `CLOUDFLARE_API_TOKEN` で渡してもよい)。
+「開発」の手順で依存を入れてから、`cf` でログインして配置する。
+`cf` は wrangler のログインを使わない。
+ログインの方法と、配置先のアカウントの選び方は Cloudflare の文書 (<https://developers.cloudflare.com/cf/get-started/>) にある。
 
 ```bash
-bunx --no-install cf auth login    # ブラウザで Cloudflare のアカウントを承認する (ブラウザを開けない環境では --no-browser)
-bunx --no-install cf auth whoami   # ログインできたことと、配置したいアカウントが出ることを確認する
+bunx --no-install cf auth login
 bun run deploy
 ```
-
-`cloudflare.config.ts` はアカウント ID を持たない。
-配置先は環境変数 `CLOUDFLARE_ACCOUNT_ID` があればそのアカウントになり、無くてログインしたユーザが複数のアカウントに属していれば `bun run deploy` が尋ねる ([Cloudflare の文書](https://developers.cloudflare.com/cf/get-started/#select-an-account))。
 
 配置した後は、Discord の Embed Debugger (<https://discord.com/developers/embeds>) か実際の投稿で表示を確認する。
 全年齢の作品の `/artworks/<作品 ID>` で作品のタイトルと画像が出ることと、`/oembed?id=<作品 ID>` の JSON に `author_name` と `author_url` があることを見る。
