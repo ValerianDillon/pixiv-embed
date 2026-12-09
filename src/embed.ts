@@ -118,13 +118,14 @@ function collectImages(
   limit: number,
 ): { images: EmbedImage[]; selectedPage: number | null; gaps: boolean } {
   const cover = { url: illust.urls.regular, width: illust.width, height: illust.height };
-  const sources: { url: string | null; width: number; height: number }[] =
-    pages !== null && pages.length > 0
-      ? // 保存した一覧が古く、今の作品のページ数より長いことがあるので、ページ数で切る。
-        pages
-          .slice(0, illust.pageCount)
-          .map((p) => ({ url: p.urls.regular, width: p.width, height: p.height }))
-      : [cover];
+  // 保存した一覧が古く、今の作品のページ数より長いことがあるので、ページ数で切る。
+  const listed = (pages ?? []).slice(0, illust.pageCount);
+  // 使える URL が 1 ページも無い一覧は、取れなかった一覧と同じく表紙だけにし、ページ指定も効かせない。
+  const sources: { url: string | null; width: number; height: number }[] = listed.some(
+    (p) => toProxyPath(p.urls.regular) !== null,
+  )
+    ? listed.map((p) => ({ url: p.urls.regular, width: p.width, height: p.height }))
+    : [cover];
   // 一覧の 1 ページ目の URL が欠けていても、作品情報の表紙 (1 ページ目と同じ画像) で補う。
   if (toProxyPath(sources[0]?.url ?? null) === null) sources[0] = cover;
   const selectedPage = page !== null && page >= 1 && page <= sources.length ? page : null;

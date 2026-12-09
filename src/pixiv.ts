@@ -248,8 +248,11 @@ function illustMissingImages(illust: IllustBody): number {
 }
 
 // 1 ページでも使える URL が無いか、作品のページ数より一覧が短ければ、ページ指定やギャラリーで欠けるので、次のアカウントで試し直す。
+// 作品のページ数を超えた分は表示に使わないので数えない (表示と同じく、ページ数で切る)。
 export function pagesMissingImages(pages: PageBody[], pageCount: number): number {
-  const unusable = pages.filter((page) => toProxyPath(page.urls.regular) === null).length;
+  const unusable = pages
+    .slice(0, pageCount)
+    .filter((page) => toProxyPath(page.urls.regular) === null).length;
   return unusable + Math.max(0, pageCount - pages.length);
 }
 

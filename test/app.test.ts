@@ -559,6 +559,29 @@ describe("pixiv のアカウントの Cookie", () => {
     expect(new Set([cookieOf(1), cookieOf(3)])).toEqual(both);
   });
 
+  test("作品のページ数を超えた分の欠けは数えず、ページ数までが揃った一覧を使う", async () => {
+    routes[`${AJAX}/900000003`] = r18;
+    // session2 は 2 ページ目まで揃い、ページ数を超えた 3 項目目だけが欠ける。session1 とログインなしは 2 ページ目が欠ける。
+    routes[`${AJAX}/900000003/pages`] = (init) => {
+      const extra = new Headers(init?.headers).get("Cookie") === "PHPSESSID=session2";
+      const [first, second] = tallPages.body;
+      const body = extra
+        ? [first, second, { ...second, urls: { regular: null } }]
+        : [first, { ...second, urls: { regular: null } }];
+      return json({ ...tallPages, body });
+    };
+    const log = captureWarn();
+    let res: Response;
+    try {
+      res = await get("/artworks/900000003", DISCORD_UA, { PIXIV_COOKIES: "session1,session2" });
+    } finally {
+      log.restore();
+    }
+    const html = await res.text();
+    expect(html).toContain("900000003_p1_master1200");
+    expect(res.headers.get("Cache-Control")).toBe("public, max-age=300");
+  });
+
   test("どのアカウントでも揃わなければ、欠けの最も少ない応答を使う", async () => {
     routes[`${AJAX}/900000003`] = r18;
     // session2 だけが 2 ページ目の URL を返す。1 ページ目はどの応答にも無く、表紙で補う。

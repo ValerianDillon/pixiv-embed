@@ -239,6 +239,9 @@ describe("buildEmbed", () => {
       { path: `${MANY_DIR}/900000002_p0_master1200.jpg`, width: 1200, height: 853 },
     ]);
     expect(embed.gallery).toEqual(embed.images);
+    const selected = buildEmbed(many, empty, 2);
+    expect(selected.images).toEqual(embed.images);
+    expect(selected.description).not.toContain("枚目");
   });
 
   test("一覧の 1 ページ目の URL が欠けていれば表紙で補い、欠けたページを飛ばしたら「最初の」と書かない", () => {
