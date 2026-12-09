@@ -4,14 +4,14 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { ExecutionContext } from "hono";
 
 import app from "../src/index";
-import ugoiraIllust from "./fixtures/illust-152932082.json";
-import tallIllust from "./fixtures/illust-152973883.json";
-import tallPages from "./fixtures/pages-152973883.json";
+import ugoiraIllust from "./fixtures/illust-900000001.json";
+import tallIllust from "./fixtures/illust-900000003.json";
+import tallPages from "./fixtures/pages-900000003.json";
 
 const DISCORD_UA = "Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)";
 const BROWSER_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36";
-const IMG_PATH = "img-master/img/2026/12/08/02/13/07/152973883_p0_master1200.jpg";
+const IMG_PATH = "img-master/img/2026/12/08/02/13/07/900000003_p0_master1200.jpg";
 const AJAX = "https://www.pixiv.net/ajax/illust";
 const JPEG = new Uint8Array([0xff, 0xd8, 0xff]);
 
@@ -34,9 +34,9 @@ function jpeg(): Response {
 beforeEach(() => {
   calls = [];
   routes = {
-    [`${AJAX}/152973883`]: () => json(tallIllust),
-    [`${AJAX}/152973883/pages`]: () => json(tallPages),
-    [`${AJAX}/152932082`]: () => json(ugoiraIllust),
+    [`${AJAX}/900000003`]: () => json(tallIllust),
+    [`${AJAX}/900000003/pages`]: () => json(tallPages),
+    [`${AJAX}/900000001`]: () => json(ugoiraIllust),
     [`${AJAX}/404`]: () =>
       json(
         { error: true, message: "該当作品は削除されたか、存在しない作品IDです。", body: [] },
@@ -70,21 +70,21 @@ const urls = () => calls.map((c) => c.url);
 describe("作品ページ", () => {
   test("人のブラウザは pixiv の作品へ 302 し、pixiv を呼ばない", async () => {
     for (const path of [
-      "/artworks/152973883",
-      "/en/artworks/152973883",
-      "/artworks/152973883/2",
-      "/member_illust.php?mode=medium&illust_id=152973883",
+      "/artworks/900000003",
+      "/en/artworks/900000003",
+      "/artworks/900000003/2",
+      "/member_illust.php?mode=medium&illust_id=900000003",
     ]) {
       const res = await get(path, BROWSER_UA);
       expect(res.status).toBe(302);
-      expect(res.headers.get("Location")).toBe("https://www.pixiv.net/artworks/152973883");
+      expect(res.headers.get("Location")).toBe("https://www.pixiv.net/artworks/900000003");
       expect(res.headers.get("Vary")).toBe("User-Agent");
     }
     expect(calls).toEqual([]);
   });
 
   test("Discordbot には複数の og:image を持つ HTML を返す", async () => {
-    const res = await get("/artworks/152973883");
+    const res = await get("/artworks/900000003");
     expect(res.status).toBe(200);
     expect(res.headers.get("Content-Type")).toStartWith("text/html");
     expect(res.headers.get("Vary")).toBe("User-Agent");
@@ -92,8 +92,8 @@ describe("作品ページ", () => {
     const html = await res.text();
     expect(html.match(/property="og:image"/g)).toHaveLength(2);
     expect(html).toContain(`content="https://pixiv-embed.test/img/${IMG_PATH}"`);
-    expect(html).toContain('href="https://pixiv-embed.test/oembed?id=152973883"');
-    expect(urls()).toEqual([`${AJAX}/152973883`, `${AJAX}/152973883/pages`]);
+    expect(html).toContain('href="https://pixiv-embed.test/oembed?id=900000003"');
+    expect(urls()).toEqual([`${AJAX}/900000003`, `${AJAX}/900000003/pages`]);
     const headers = new Headers(calls[0]?.init?.headers);
     expect(headers.get("Referer")).toBe("https://www.pixiv.net/");
     expect(headers.get("User-Agent")).toContain("pixiv-embed/0.1");
@@ -101,28 +101,28 @@ describe("作品ページ", () => {
   });
 
   test("言語付きの path、ページ指定、旧形式の URL も扱う", async () => {
-    const lang = await (await get("/en/artworks/152973883")).text();
+    const lang = await (await get("/en/artworks/900000003")).text();
     expect(lang.match(/property="og:image"/g)).toHaveLength(2);
-    const page = await (await get("/artworks/152973883/2")).text();
+    const page = await (await get("/artworks/900000003/2")).text();
     expect(page.match(/property="og:image"/g)).toHaveLength(1);
-    expect(page).toContain("152973883_p1_master1200");
-    const legacy = await (await get("/member_illust.php?mode=medium&illust_id=152973883")).text();
+    expect(page).toContain("900000003_p1_master1200");
+    const legacy = await (await get("/member_illust.php?mode=medium&illust_id=900000003")).text();
     expect(legacy.match(/property="og:image"/g)).toHaveLength(2);
   });
 
   test("1 枚の作品はページの一覧を取りに行かない", async () => {
-    const res = await get("/artworks/152932082");
+    const res = await get("/artworks/900000001");
     expect(res.status).toBe(200);
-    expect(urls()).toEqual([`${AJAX}/152932082`]);
+    expect(urls()).toEqual([`${AJAX}/900000001`]);
   });
 
   test("R-18 作品は画像を出さず、ページの一覧も取りに行かない", async () => {
-    routes[`${AJAX}/152973883`] = () =>
+    routes[`${AJAX}/900000003`] = () =>
       json({ ...tallIllust, body: { ...tallIllust.body, xRestrict: 1 } });
-    const html = await (await get("/artworks/152973883")).text();
+    const html = await (await get("/artworks/900000003")).text();
     expect(html).not.toContain("og:image");
     expect(html).toContain("R-18 作品のため画像は表示しない");
-    expect(urls()).toEqual([`${AJAX}/152973883`]);
+    expect(urls()).toEqual([`${AJAX}/900000003`]);
   });
 
   test.each([
@@ -144,13 +144,13 @@ describe("作品ページ", () => {
   ])(
     "作品情報を取れないとき (%s) は理由と元の作品へのリンクを 200 で返し、HTTP のキャッシュに残さない",
     async (_name, route) => {
-      routes[`${AJAX}/152973883`] = route;
-      const res = await get("/artworks/152973883");
+      routes[`${AJAX}/900000003`] = route;
+      const res = await get("/artworks/900000003");
       expect(res.status).toBe(200);
       expect(res.headers.get("Cache-Control")).toBe("no-store");
       const html = await res.text();
       expect(html).toContain("作品情報を取得できなかった");
-      expect(html).toContain('content="https://www.pixiv.net/artworks/152973883"');
+      expect(html).toContain('content="https://www.pixiv.net/artworks/900000003"');
       expect(html).not.toContain("og:image");
     },
   );
@@ -167,8 +167,8 @@ describe("作品ページ", () => {
   ])(
     "ページの一覧が取れない (%s) ときは 1 枚目で埋め込みを返し、HTTP のキャッシュに残さない",
     async (_name, route) => {
-      routes[`${AJAX}/152973883/pages`] = route;
-      const res = await get("/artworks/152973883");
+      routes[`${AJAX}/900000003/pages`] = route;
+      const res = await get("/artworks/900000003");
       expect(res.status).toBe(200);
       expect(res.headers.get("Cache-Control")).toBe("no-store");
       const html = await res.text();
@@ -176,7 +176,7 @@ describe("作品ページ", () => {
       expect(html).toContain(
         `<meta property="og:image" content="https://pixiv-embed.test/img/${IMG_PATH}">`,
       );
-      expect(urls()).toEqual([`${AJAX}/152973883`, `${AJAX}/152973883/pages`]);
+      expect(urls()).toEqual([`${AJAX}/900000003`, `${AJAX}/900000003/pages`]);
     },
   );
 
@@ -184,8 +184,8 @@ describe("作品ページ", () => {
     for (const path of [
       "/artworks/abc",
       "/artworks/0123",
-      "/artworks/152973883/0",
-      "/artworks/152973883/x",
+      "/artworks/900000003/0",
+      "/artworks/900000003/x",
       "/member_illust.php",
       "/member_illust.php?illust_id=../1",
     ]) {
@@ -197,17 +197,17 @@ describe("作品ページ", () => {
 
 describe("oEmbed", () => {
   test("作者名と作者ページを JSON で返し、ページの一覧は取りに行かない", async () => {
-    const res = await get("/oembed?id=152973883");
+    const res = await get("/oembed?id=900000003");
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
       version: "1.0",
       type: "link",
-      author_name: "幸永",
-      author_url: "https://www.pixiv.net/users/743604",
+      author_name: "見本の作者 C",
+      author_url: "https://www.pixiv.net/users/900000103",
       provider_name: "pixiv",
       provider_url: "https://www.pixiv.net",
     });
-    expect(urls()).toEqual([`${AJAX}/152973883`]);
+    expect(urls()).toEqual([`${AJAX}/900000003`]);
   });
 
   test("不正な ID は 400、取得できない作品は 404", async () => {
@@ -224,7 +224,7 @@ describe("画像の代理取得", () => {
     expect(res.headers.get("Content-Type")).toBe("image/jpeg");
     expect(res.headers.get("Cache-Control")).toBe("public, max-age=600");
     expect(new Uint8Array(await res.arrayBuffer())).toEqual(JPEG);
-    expect(urls()).toEqual([`${AJAX}/152973883`, `https://i.pximg.net/${IMG_PATH}`]);
+    expect(urls()).toEqual([`${AJAX}/900000003`, `https://i.pximg.net/${IMG_PATH}`]);
     const init = calls[1]?.init;
     expect(new Headers(init?.headers).get("Referer")).toBe("https://www.pixiv.net/");
     expect(init?.redirect).toBe("manual");
@@ -236,17 +236,17 @@ describe("画像の代理取得", () => {
     ["取得できない作品", () => json({ error: true, message: "x", body: [] }, 404)],
     ["別の作品の情報しか返らない作品", () => json(ugoiraIllust)],
   ])("%s の画像は 404 で、i.pximg.net を呼ばない", async (_name, route) => {
-    routes[`${AJAX}/152973883`] = route;
+    routes[`${AJAX}/900000003`] = route;
     expect((await get(`/img/${IMG_PATH}`)).status).toBe(404);
-    expect(urls()).toEqual([`${AJAX}/152973883`]);
+    expect(urls()).toEqual([`${AJAX}/900000003`]);
   });
 
   test("許さない path は 404 で、pixiv を呼ばない", async () => {
     for (const path of [
-      "/img/img-original/img/2026/12/08/02/13/07/152973883_p0.jpg",
-      "/img/c/540x540_70/img-master/img/2026/12/08/02/13/07/152973883_p0_master1200.jpg",
+      "/img/img-original/img/2026/12/08/02/13/07/900000003_p0.jpg",
+      "/img/c/540x540_70/img-master/img/2026/12/08/02/13/07/900000003_p0_master1200.jpg",
       "/img/https://evil.example/x.jpg",
-      "/img/img-master/img/2026/12/08/02/13/07/..%2F152973883_p0_master1200.jpg",
+      "/img/img-master/img/2026/12/08/02/13/07/..%2F900000003_p0_master1200.jpg",
       "/img/",
     ]) {
       expect((await get(path)).status).toBe(404);
@@ -350,19 +350,19 @@ describe("Cache API", () => {
   });
 
   test("作品情報は確認した値を 10 分保存し、2 回目は pixiv を呼ばない", async () => {
-    routes[`${AJAX}/152973883`] = () =>
+    routes[`${AJAX}/900000003`] = () =>
       json({ ...tallIllust, body: { ...tallIllust.body, userIllusts: { "1": null } } });
-    await getCached("/artworks/152973883");
+    await getCached("/artworks/900000003");
     expect(pending.length).toBeGreaterThan(0);
-    expect(urls()).toEqual([`${AJAX}/152973883`, `${AJAX}/152973883/pages`]);
-    const stored = store.get("https://ajax-cache.pixiv-embed.internal/illust/152973883");
+    expect(urls()).toEqual([`${AJAX}/900000003`, `${AJAX}/900000003/pages`]);
+    const stored = store.get("https://ajax-cache.pixiv-embed.internal/illust/900000003");
     expect(stored?.headers.get("Cache-Control")).toBe("public, max-age=600");
     const body: unknown = await stored?.clone().json();
-    expect(body).toMatchObject({ illustId: "152973883", xRestrict: 0 });
+    expect(body).toMatchObject({ illustId: "900000003", xRestrict: 0 });
     expect(body).not.toHaveProperty("userIllusts");
 
     calls = [];
-    const again = await (await getCached("/en/artworks/152973883")).text();
+    const again = await (await getCached("/en/artworks/900000003")).text();
     expect(again.match(/property="og:image"/g)).toHaveLength(2);
     expect(calls).toEqual([]);
   });
@@ -393,31 +393,31 @@ describe("Cache API", () => {
   test("保存した画像があっても、作品が年齢制限ありに変わったら返さない", async () => {
     expect((await getCached(`/img/${IMG_PATH}`)).status).toBe(200);
     expect(store.has(`https://pixiv-embed.test/img/${IMG_PATH}`)).toBe(true);
-    store.delete("https://ajax-cache.pixiv-embed.internal/illust/152973883");
-    routes[`${AJAX}/152973883`] = () =>
+    store.delete("https://ajax-cache.pixiv-embed.internal/illust/900000003");
+    routes[`${AJAX}/900000003`] = () =>
       json({ ...tallIllust, body: { ...tallIllust.body, xRestrict: 1 } });
     expect((await getCached(`/img/${IMG_PATH}`)).status).toBe(404);
   });
 
   test("キャッシュの読み出しに失敗しても pixiv から取って返す", async () => {
     matchError = true;
-    const html = await (await getCached("/artworks/152973883")).text();
+    const html = await (await getCached("/artworks/900000003")).text();
     expect(html.match(/property="og:image"/g)).toHaveLength(2);
     expect((await getCached(`/img/${IMG_PATH}`)).status).toBe(200);
   });
 
   test("壊れた保存値は使わずに取り直す", async () => {
     store.set(
-      "https://ajax-cache.pixiv-embed.internal/illust/152973883",
+      "https://ajax-cache.pixiv-embed.internal/illust/900000003",
       new Response("{not json"),
     );
     store.set(
-      "https://ajax-cache.pixiv-embed.internal/illust/152932082",
-      new Response(JSON.stringify({ illustId: "152932082" })),
+      "https://ajax-cache.pixiv-embed.internal/illust/900000001",
+      new Response(JSON.stringify({ illustId: "900000001" })),
     );
-    expect(await (await getCached("/artworks/152973883")).text()).toContain("og:image");
-    expect(await (await getCached("/artworks/152932082")).text()).toContain("og:image");
-    expect(urls()).toEqual([`${AJAX}/152973883`, `${AJAX}/152973883/pages`, `${AJAX}/152932082`]);
+    expect(await (await getCached("/artworks/900000003")).text()).toContain("og:image");
+    expect(await (await getCached("/artworks/900000001")).text()).toContain("og:image");
+    expect(urls()).toEqual([`${AJAX}/900000003`, `${AJAX}/900000003/pages`, `${AJAX}/900000001`]);
   });
 
   test("上流の失敗した画像は保存しない", async () => {
