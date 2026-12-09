@@ -122,7 +122,7 @@ curl -A 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)' "htt
 ## 類似のプロジェクト
 
 - [phixiv](https://github.com/thelaao/phixiv): 同じく pixiv の URL を差し替える形の Rust 製のサービスで、公開インスタンス (phixiv.net) がある。
-- [FxEmbed](https://github.com/FxEmbed/FxEmbed): X (Twitter) などの埋め込みを直す、Cloudflare Workers 上のサービス。User-Agent でクローラと人を分けて人を元の投稿へ移すことと、oEmbed で作者を出すことは、FxEmbed と同じ方法である。
+- [FxEmbed](https://github.com/FxEmbed/FxEmbed): X (Twitter) などの埋め込みを直す、Cloudflare Workers 上のサービス。User-Agent でクローラと人を分け、人を元の投稿へ移す仕組みは FxEmbed と同じである。
 
 ## ライセンス
 

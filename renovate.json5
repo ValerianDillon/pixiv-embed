@@ -29,7 +29,7 @@
       matchUpdateTypes: ["major", "minor", "patch", "digest", "pinDigest"],
       minimumReleaseAge: "3 days",
     },
-    // bun 本体 (mise.toml) と型定義を同じ PR で上げ、型と実行環境の版をずらさない
+    // bun 本体 (mise.toml) と型定義は、揃って更新できるときに同じ PR で上げる
     {
       groupName: "bun toolchain",
       groupSlug: "bun-toolchain",

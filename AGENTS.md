@@ -20,19 +20,18 @@ bun run deploy                # cf deploy。初回は持ち主の bunx --no-inst
 
 - 設定は `cloudflare.config.ts` だけに置く。`wrangler.jsonc` を作らない。`cf` はビルドを wrangler に任せるので wrangler は開発用の依存に残すが、`wrangler dev` や `wrangler deploy` は使わない。
 - `cf migrate` や `cf` の案内は、Hono を見て Vite と `@cloudflare/vite-plugin` を足そうとする。この Worker は Vite なしで動くので入れない。
-- 型の生成物 (`.cloudflare/`) は commit しない。
 
 ## pixiv への取得
 
 - 試験は pixiv を呼ばない。実際の pixiv への呼び出しは確認に要る数回にとどめ、同じ作品を繰り返し取らない。
-- `test/fixtures/` の作品 ID、作者、作品名、説明文、タグは試験のために作った値である。実在の作品の値を足さない。画像の URL の日時と投稿日時は、path の形を検査するために応答のままにしている。
+- `test/fixtures/` の作品 ID、作者、作品名、説明文、タグ (うごイラの作品の「うごイラ」を除く) は試験のために作った値である。実在の作品の値を足さない。画像の URL の日時と投稿日時は、path の形を検査するために応答のままにしている。
 - pixiv の画像 (i.pximg.net) は Referer と User-Agent を見る。ブラウザを装わず、`src/pixiv.ts` の名乗った User-Agent を使う。
 - 画像の代理取得は `src/proxy.ts` が許す path だけに限る。i.pximg.net の任意の path を中継する形にしない。
 
 ## Discord の埋め込みの確認
 
 - 配置した後の表示は Discord の Embed Debugger (<https://discord.com/developers/embeds>) か実際の投稿で見る。Discord はプレビューを約 30 分キャッシュするので、変えた後は URL に `?v=2` のようなクエリを付ける。
-- 手元では `curl -A 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)'` でクローラ向けの HTML を見る。User-Agent が無い、またはブラウザの User-Agent では 302 になる。
+- 手元では `curl -A 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)'` でクローラ向けの HTML を見る。ブラウザの User-Agent では 302 になる。User-Agent の無い取得は、クローラとして扱われて HTML が返る。
 
 ## Conventions
 
