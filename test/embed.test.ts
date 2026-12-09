@@ -205,6 +205,14 @@ describe("buildEmbed", () => {
     expect(embed.description).toBe(`${"a".repeat(347)}…`);
   });
 
+  test("保存した一覧が作品のページ数より長くても、ページ数を超える番号は指定なしとして扱う", () => {
+    const embed = buildEmbed({ ...tall, pageCount: 1 }, tallPages, 2);
+    expect(embed.images.map((i) => i.path)).toEqual([
+      "/img/img-master/img/2026/12/08/02/13/07/900000003_p0_master1200.jpg",
+    ]);
+    expect(embed.description).not.toContain("枚目");
+  });
+
   test("ページ番号を指定するとその 1 枚だけを出す", () => {
     const embed = buildEmbed(many, manyPages, 5);
     expect(embed.images).toEqual([
@@ -384,8 +392,18 @@ describe("Component Embed", () => {
     expect(component.accent_color).toBe(0x00_96_fa);
     const [text, gallery] = component.components;
     expect(text?.type).toBe(10);
-    expect(text?.content).toStartWith(
-      "## [見本の表紙&裏表紙 \\(14 枚\\)](https://www.pixiv.net/artworks/900000002)\n[Sample\\-B](https://www.pixiv.net/users/900000102)\n\n全 14 枚 \\(最初の 10 枚を表示\\)\n\n",
+    expect(text?.content).toBe(
+      [
+        "## [見本の表紙&裏表紙 \\(14 枚\\)](https://www.pixiv.net/artworks/900000002)",
+        "[Sample\\-B](https://www.pixiv.net/users/900000102)",
+        "",
+        "全 14 枚 \\(最初の 10 枚を表示\\)",
+        "",
+        "14 枚の見本の作品として合成した説明文です！　横長と縦長の画像が混ざっている",
+        "本文は合成した値で、実在の作品とは関係ない。表示の試験にだけ使う",
+        "",
+        "\\#オリジナル \\#見本の作品 \\#Sample",
+      ].join("\n"),
     );
     expect(gallery?.type).toBe(12);
     expect(gallery?.items?.map((item) => item.media.url)).toEqual(

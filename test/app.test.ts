@@ -404,7 +404,7 @@ describe("Cache API", () => {
     expect(illustCalls[0]?.init?.signal).toBe(illustCalls[1]?.init?.signal);
     expect(res.headers.get("Cache-Control")).toBe("no-store");
     expect(await res.text()).toContain('content="R-18');
-    expect(putKeys).not.toContain("https://ajax-cache.pixiv-embed.internal/illust/900000003");
+    expect(putKeys).toEqual([]);
   }, 10_000);
 
   test("作品のページ数より短いページの一覧は、取り直しても揃わなければ保存しない", async () => {
@@ -624,6 +624,7 @@ describe("pixiv のアカウントの Cookie", () => {
 
   test("一部のページだけ URL の無い一覧は取り直し、指定したページの画像を出す", async () => {
     routes[`${AJAX}/900000003`] = r18;
+    // good の Cookie のときだけ 2 ページ目の URL を返す。ほかの応答では 2 ページ目が欠ける。
     routes[`${AJAX}/900000003/pages`] = (init) => {
       const good = new Headers(init?.headers).get("Cookie") === "PHPSESSID=good";
       const body = tallPages.body.map((p, i) =>
@@ -633,15 +634,28 @@ describe("pixiv のアカウントの Cookie", () => {
     };
     const log = captureWarn();
     try {
+      // 始まりのアカウントは要求ごとに入れ替わるので、2 回のうち 1 回は bad から始まって取り直す。
       for (let i = 0; i < 2; i++) {
         const html = await (
           await get("/artworks/900000003/2", DISCORD_UA, { PIXIV_COOKIES: "bad,good" })
         ).text();
+        expect(html.match(/property="og:image"/g)).toHaveLength(1);
         expect(html).toContain("900000003_p1_master1200");
       }
     } finally {
       log.restore();
     }
+    const pageCookies = calls.flatMap((c, i) =>
+      c.url === `${AJAX}/900000003/pages` ? [cookieOf(i)] : [],
+    );
+    expect(pageCookies.map(String).toSorted()).toEqual([
+      "PHPSESSID=bad",
+      "PHPSESSID=good",
+      "PHPSESSID=good",
+    ]);
+    expect(log.lines()).toContain(
+      "pixiv のアカウント 1 で illust/900000003/pages を取れない: 画像の URL が無い",
+    );
   });
 
   test("どのアカウントでも画像の URL が無ければ、画像の無い埋め込みを出す", async () => {
