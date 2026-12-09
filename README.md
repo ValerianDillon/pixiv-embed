@@ -1,3 +1,94 @@
 # pixiv-embed
 
 Discord に pixiv の作品を貼ったとき、全体が見える画像と作品情報を埋め込みに出す、URL 差し替え型の Cloudflare Worker である。
+
+pixiv 標準の埋め込みは 1200x630 に切り抜いた画像を 1 枚だけ出すので、縦長の作品は一部しか見えず、複数ページの作品も 1 枚目しか出ない。
+このサービスは、作品の縮小版 (長辺 1200px) を切り抜かずに最大 4 枚まで並べ、作者名、タグ、説明、投稿日時を添える。
+
+## 使い方
+
+pixiv の作品 URL の `www.pixiv.net` (または `pixiv.net`) を、このサービスのホスト名に差し替えて Discord に貼る。
+
+```text
+https://www.pixiv.net/artworks/152973883
+https://<このサービスのホスト名>/artworks/152973883
+```
+
+受け付ける path は pixiv と同じ形である。
+
+| path | 内容 |
+| --- | --- |
+| `/artworks/<id>` | 作品 (複数ページなら最初の 4 枚) |
+| `/<言語>/artworks/<id>` | 同上 (`/en/artworks/<id>` など、言語の部分は使わない) |
+| `/artworks/<id>/<ページ>` | 指定した 1 ページだけ (1 始まり) |
+| `/member_illust.php?illust_id=<id>` | 旧形式の URL |
+
+Discord のクローラなど、リンクのプレビューを作る取得には埋め込み用の HTML を返す。
+人のブラウザで開くと pixiv の作品ページへ 302 で移るので、差し替えた URL をそのままリンクとしても使える。
+クローラかどうかは User-Agent で見分ける。
+
+## 埋め込みに出るもの
+
+- タイトルは作品名、左端の色は pixiv の青である。
+- 作者名と作者ページへのリンクは oEmbed (`/oembed?id=<id>`) で出す。Discord では oEmbed がプレビューに作者を出す唯一の方法である。
+- 説明には、補足 (全ページ数、うごイラ、AI 生成、R-18)、作品の説明文、`#タグ` の順に並べ、Discord の上限の 350 バイトで切る。
+- 画像は複数の `og:image` で出し、Discord はこれを最大 4 枚のギャラリーにする。5 ページ以上の作品は説明に「全 N 枚 (最初の 4 枚を表示)」と書く。
+
+## 範囲と R-18 の扱い
+
+- 対象は一般作品 (全年齢) のイラストと漫画で、1 枚の作品と複数ページの作品を扱う。
+- R-18 と R-18G の作品は画像を出さず、「R-18 作品のため画像は表示しない」という説明と元の作品へのリンクだけを出す。URL を差し替える形ではチャンネルが NSFW 指定かを知る手段がないので、画像を出すと全年齢のチャンネルにも出てしまう。
+- pixiv のログイン情報 (Cookie) は使わない。未ログインで作品情報を取れない作品 (削除や非公開の作品、要ログインの作品) には、「作品情報を取得できなかった」という説明と元の作品へのリンクを出す。
+- うごイラは 1 枚目の静止画だけを出す。動画への変換には ZIP の展開とエンコードが要り、Workers の CPU 時間の制限に収まらない。
+
+## 仕組み
+
+- 作品情報は pixiv の `https://www.pixiv.net/ajax/illust/<id>` と、複数ページの作品では `/ajax/illust/<id>/pages` から取る。どちらも未ログインで一般作品の JSON を返す。
+- 取得した作品情報は Cache API に 10 分保存し、同じ作品の埋め込みが続いても pixiv を呼び直さない。
+- i.pximg.net の画像は `Referer: https://www.pixiv.net/` のない取得に 403 を返すので、`/img/<path>` で代理取得する。
+- 代理取得で許す path は、i.pximg.net の `img-master/img/.../<id>_p<n>_master1200.(jpg|png)` (埋め込みに使う縮小版) だけである。原寸 (`img-original`)、サムネイル、うごイラの ZIP、ほかの host は 404 にし、任意の画像を中継する入口にはしない。
+- 代理取得した画像は `Cache-Control: public, max-age=86400` を付けて返し、Cache API にも保存する。
+- pixiv への取得には `pixiv-embed/0.1` を名乗る User-Agent を付ける。i.pximg.net は curl の既定の User-Agent には Referer があっても 403 を返したが、この User-Agent では ajax と画像のどちらも 200 を返した (2026-12-09 に手元の回線から確認)。
+
+## 開発
+
+ツールのバージョンは `mise.toml` が決める (bun と、wrangler を動かす node)。
+
+```bash
+mise install
+bun install
+mise run check   # format の確認、型検査、lint、テストの全部 (CI と同じ)
+bun run dev      # wrangler dev で http://localhost:8787 に起動する
+```
+
+`bun run typecheck` は、`wrangler.jsonc` から Workers の型 (`worker-configuration.d.ts`) を作り直してから型を検査する。
+型を使う lint はこのファイルを読むので、`mise run check` は型検査を lint より先に実行する。
+
+テストは pixiv への取得を偽の応答に置き換えて動かし、pixiv を呼ばない。
+`test/fixtures/` の JSON は、2026-12-09 に pixiv の ajax から取得した応答を、使う項目だけに絞ったものである。
+
+手元で埋め込みの HTML を確認するには、Discord のクローラと同じ User-Agent で取得する。
+
+```bash
+curl -A 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)' http://localhost:8787/artworks/152973883
+```
+
+## 配置
+
+`wrangler.jsonc` は workers.dev のサブドメインだけで動かす設定である (独自ドメインは決めていない)。
+
+```bash
+bunx wrangler login    # ブラウザで Cloudflare のアカウントにログインする
+bun run deploy
+```
+
+配置した後は、Discord の Embed Debugger (<https://discord.com/developers/embeds>) か実際の投稿で表示を確認する。
+Discord はプレビューを約 30 分キャッシュするので、表示を変えた後の確認には URL に `?v=2` のようなクエリを付ける。
+
+## 確認していないこと
+
+- pixiv 利用規約 (<https://policies.pixiv.net/en.html>) との関係は確認していない。第 14 条は、著作権者の同意のない投稿情報の複製 (2 号)、通常の利用を超える過大な負荷 (23 号)、短時間に機械的に大量の操作をすること (24 号) を禁じ、商標ガイドラインはクローラなどのプログラムで作品を集約することを禁じている。共有された 1 作品ごとの取得と画像の中継がこれらに当たるかについて、公式の見解は見つけていない。負荷を抑えるため、取得は共有された作品だけにし、作品情報と画像をキャッシュし、元の作品へのリンクと作者名を必ず出している。
+- Cloudflare のサービス別規約 (<https://www.cloudflare.com/service-specific-terms-application-services/>) は、Enterprise 以外のプランで画像などの大きなファイルを不釣り合いな割合で配るには、Developer Platform などの有料のサービスを使うよう求めている。Workers の無料プランでの画像の中継がこの条項の対象になるかは確認していない。個人の規模を超えて利用が増えたら、有料のプランへの移行を検討する。
+- Cloudflare Workers の出口から pixiv の ajax と i.pximg.net に届くか (pixiv 側のボット対策に弾かれないか) は、配置して確認するまで分からない。
+- 未ログインで R-18 作品の ajax を呼んだときの応答 (エラーになるのか、画像の URL が空の本文が返るのか) は確認していない。どちらの場合も画像は出ない。
+- Workers の CPU 時間 (無料のプランは 1 要求あたり 10 ms) は、本番では測っていない。作品情報の JSON (約 55 KB) の解析と HTML の組み立ては、bun で 1 回あたり約 0.4 ms だった。配置した後は Workers Logs で確認する。

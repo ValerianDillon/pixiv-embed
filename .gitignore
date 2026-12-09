@@ -2,3 +2,5 @@ node_modules/
 .wrangler/
 .dev.vars
 .dev.vars.*
+# wrangler.jsonc から wrangler types で作る (bun run typecheck が毎回作り直す)。
+worker-configuration.d.ts

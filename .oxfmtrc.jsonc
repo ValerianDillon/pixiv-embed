@@ -1,0 +1,8 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "printWidth": 100,
+  "sortImports": true,
+  "sortPackageJson": true,
+  // Markdown は整形しない。一文一行で書いた文書の表や長い行を崩さないため。
+  "ignorePatterns": ["**/*.md", "worker-configuration.d.ts", "test/fixtures/**"],
+}
