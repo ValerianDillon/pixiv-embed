@@ -431,3 +431,53 @@ test("ほかの path は 404", async () => {
   expect((await get("/users/1")).status).toBe(404);
   expect((await get("/")).status).toBe(200);
 });
+
+async function warnings(path: string): Promise<string[]> {
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    await get(path);
+    return warn.mock.calls.map((args) => args.map(String).join(" "));
+  } finally {
+    warn.mockRestore();
+  }
+}
+
+describe("取得の失敗のログ", () => {
+  test("pixiv の前段が弾いた HTML の 403 は、状態と Content-Type と cf-mitigated をログに出す", async () => {
+    routes[`${AJAX}/900000003`] = () =>
+      new Response("<!DOCTYPE html><title>Just a moment...</title>", {
+        status: 403,
+        headers: { "Content-Type": "text/html; charset=UTF-8", "cf-mitigated": "challenge" },
+      });
+    expect(await warnings("/artworks/900000003")).toEqual([
+      "pixiv の illust/900000003 を取れない: 応答が JSON でない (HTTP 403、Content-Type: text/html; charset=UTF-8、cf-mitigated: challenge)",
+    ]);
+  });
+
+  test("pixiv のエラーの本文はログに出さず、状態だけを出す", async () => {
+    const lines = await warnings("/artworks/404");
+    expect(lines).toEqual([
+      "pixiv の illust/404 を取れない: pixiv がエラーを返した (HTTP 404、Content-Type: application/json、cf-mitigated: なし)",
+    ]);
+  });
+
+  test("接続の例外は、例外の種類だけをログに出す", async () => {
+    routes[`${AJAX}/900000003`] = () => {
+      throw new TypeError("secret detail");
+    };
+    expect(await warnings("/artworks/900000003")).toEqual([
+      "pixiv の illust/900000003 を取れない: 接続できない (TypeError)",
+    ]);
+  });
+
+  test("ヘッダの値は許す文字だけを 60 文字まで出す", async () => {
+    routes[`${AJAX}/900000003`] = () =>
+      new Response("x", {
+        status: 403,
+        headers: { "Content-Type": `text/html<script>${"a".repeat(80)}` },
+      });
+    const [line] = await warnings("/artworks/900000003");
+    // 「text/htmlscript」の 15 文字と a の 45 文字で 60 文字になる。
+    expect(line).toContain(`Content-Type: text/htmlscript${"a".repeat(45)}、`);
+  });
+});
