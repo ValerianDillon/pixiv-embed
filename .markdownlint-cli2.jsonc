@@ -1,0 +1,13 @@
+{
+  "config": {
+    "default": true,
+    // 一文一行で書き、行の長さは制限しない
+    "MD013": false,
+    // 行頭の Issue 参照 (#12 など) を --fix が見出し (# 12) に書き換えるので無効
+    "MD018": false,
+    // 表の列の揃え方は問わない
+    "MD060": false,
+  },
+  // CLAUDE.md は AGENTS.md を読み込む 1 行だけである。
+  "ignores": ["node_modules/**", "CLAUDE.md"],
+}

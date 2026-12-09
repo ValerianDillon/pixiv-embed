@@ -12,7 +12,10 @@
     "format": "oxfmt",
     "format:check": "oxfmt --check",
     "lint": "oxlint --type-aware",
-    "lint:fix": "oxlint --type-aware --fix"
+    "lint:fix": "oxlint --type-aware --fix",
+    "lint:md": "markdownlint-cli2 \"*.md\"",
+    "format:md": "markdownlint-cli2 --fix \"*.md\"",
+    "prepare": "lefthook install"
   },
   "dependencies": {
     "hono": "^5.0.0"
@@ -20,6 +23,8 @@
   "devDependencies": {
     "@types/bun": "^1.4.5",
     "cf": "1.0.0",
+    "lefthook": "2.3.2",
+    "markdownlint-cli2": "0.24.2",
     "oxfmt": "0.82.0",
     "oxlint": "1.97.0",
     "oxlint-tsgolint": "7.0.2009",
