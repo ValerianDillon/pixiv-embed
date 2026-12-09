@@ -10,8 +10,8 @@ pixiv 標準の埋め込みは 1200x630 に切り抜いた画像を 1 枚だけ�
 pixiv の作品 URL の `www.pixiv.net` (または `pixiv.net`) を、このサービスのホスト名に差し替えて Discord に貼る。
 
 ```text
-https://www.pixiv.net/artworks/152973883
-https://<このサービスのホスト名>/artworks/152973883
+https://www.pixiv.net/artworks/<作品 ID>
+https://<このサービスのホスト名>/artworks/<作品 ID>
 ```
 
 受け付ける path は pixiv と同じ形である。
@@ -69,12 +69,14 @@ bun run dev      # wrangler dev で http://localhost:8787 に起動する
 型を使う lint はこのファイルを読むので、`mise run check` は型検査を lint より先に実行する。
 
 テストは pixiv への取得を偽の応答に置き換えて動かし、pixiv を呼ばない。
-`test/fixtures/` の JSON は、2026-12-09 に pixiv の ajax から取得した応答である。作品情報は使わない項目の大半を除き、ページの一覧は応答のままにしている。
+`test/fixtures/` の JSON は、2026-12-09 に取得した pixiv の ajax の応答をもとに、作品 ID、作者 ID、画像の URL の日時、作品名、説明文、作者名、タグ、投稿日時を合成の値に替えたもので、実在の作品や作者とは関係ない。
+画像の大きさとページ数は応答のままである。
+作品情報は使わない項目の大半を除き、ページの一覧は応答の項目をすべて残している。
 
-手元で埋め込みの HTML を確認するには、Discord のクローラと同じ User-Agent で取得する。
+手元で埋め込みの HTML を確認するには、`ID` に全年齢の作品の ID を入れ、Discord のクローラと同じ User-Agent で取得する。
 
 ```bash
-curl -A 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)' http://localhost:8787/artworks/152973883
+curl -A 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)' "http://localhost:8787/artworks/$ID"
 ```
 
 ## 配置
@@ -96,3 +98,7 @@ Discord はプレビューを約 30 分キャッシュするので、表示を�
 - Cloudflare Workers の出口から pixiv の ajax と i.pximg.net に届くか (pixiv 側のボット対策に弾かれないか) は、配置して確認するまで分からない。
 - 未ログインで R-18 作品の ajax を呼んだときの応答は確認していない。エラーが返るか、`xRestrict` に 0 以外が入っていれば、埋め込みにも `/img/` にも画像は出ない。`xRestrict` が 0 のまま返る場合は全年齢の作品として扱うので、作品情報の画像の URL が空でも、画像の path を知っている人には `/img/` が画像を返しうる。
 - Workers の CPU 時間 (無料のプランは 1 要求あたり 10 ms) は、本番では測っていない。作品情報の JSON (約 55 KB) の解析と HTML の組み立ては、bun で 1 回あたり約 0.4 ms だった。配置した後は Workers Logs で確認する。
+
+## ライセンス
+
+MIT License である (`LICENSE`)。

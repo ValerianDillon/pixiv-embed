@@ -11,11 +11,11 @@ import {
 } from "../src/embed";
 import type { IllustBody, PageBody } from "../src/pixiv";
 import { parseIllust, parsePages } from "../src/pixiv";
-import ugoiraIllust from "./fixtures/illust-152932082.json";
-import manyIllust from "./fixtures/illust-152951687.json";
-import tallIllust from "./fixtures/illust-152973883.json";
-import manyPagesJson from "./fixtures/pages-152951687.json";
-import tallPagesJson from "./fixtures/pages-152973883.json";
+import ugoiraIllust from "./fixtures/illust-900000001.json";
+import manyIllust from "./fixtures/illust-900000002.json";
+import tallIllust from "./fixtures/illust-900000003.json";
+import manyPagesJson from "./fixtures/pages-900000002.json";
+import tallPagesJson from "./fixtures/pages-900000003.json";
 
 function must<T>(value: T | null): T {
   if (value === null) throw new Error("fixture did not parse");
@@ -29,7 +29,7 @@ const ugoira: IllustBody = must(parseIllust(ugoiraIllust.body));
 const tallPages: PageBody[] = must(parsePages(tallPagesJson.body));
 const manyPages: PageBody[] = must(parsePages(manyPagesJson.body));
 const ORIGIN = "https://pixiv-embed.example.workers.dev";
-const MANY_DIR = "/img/img-master/img/2026/12/07/16/44/43";
+const MANY_DIR = "/img/img-master/img/2026/01/02/12/00/02";
 
 describe("masterSize", () => {
   test("長辺を 1200 に収める (実測: 1200x2064 → 698x1200)", () => {
@@ -91,7 +91,7 @@ describe("parseIllust と parsePages", () => {
       ].toSorted(),
     );
     expect(tall.urls).toEqual({
-      regular: "https://i.pximg.net/img-master/img/2026/12/08/02/13/07/152973883_p0_master1200.jpg",
+      regular: "https://i.pximg.net/img-master/img/2026/01/03/12/00/03/900000003_p0_master1200.jpg",
     });
   });
 
@@ -139,33 +139,33 @@ describe("buildEmbed", () => {
     const embed = buildEmbed(tall, tallPages, null);
     expect(embed.images).toEqual([
       {
-        path: "/img/img-master/img/2026/12/08/02/13/07/152973883_p0_master1200.jpg",
+        path: "/img/img-master/img/2026/01/03/12/00/03/900000003_p0_master1200.jpg",
         width: 698,
         height: 1200,
       },
       {
-        path: "/img/img-master/img/2026/12/08/02/13/07/152973883_p1_master1200.jpg",
+        path: "/img/img-master/img/2026/01/03/12/00/03/900000003_p1_master1200.jpg",
         width: 741,
         height: 1200,
       },
     ]);
-    expect(embed.title).toBe("何度見ても好きですあの宝具");
-    expect(embed.url).toBe("https://www.pixiv.net/artworks/152973883");
+    expect(embed.title).toBe("縦に長い 2 枚の見本");
+    expect(embed.url).toBe("https://www.pixiv.net/artworks/900000003");
     expect(embed.hasAuthor).toBe(true);
     expect(embed.description).toBe(
-      "全 2 枚\n\n宝具の真似してるの描こうとしたらなんか違う感じになりました。\n\n#幼児化 #Fate/GrandOrder #エレシュキガル(水着) #スペース・エレシュキガル #藤丸立香",
+      "全 2 枚\n\n試験のために合成した、縦に長い 2 枚の作品の説明文です。\n\n#見本 #Test/Fixture #縦長(2 枚) #合成・データ #試験用",
     );
   });
 
   test("5 枚以上の作品は最初の 4 枚を順に出し、総数を説明に書く", () => {
     const embed = buildEmbed(many, manyPages, null);
     expect(embed.images).toEqual([
-      { path: `${MANY_DIR}/152951687_p0_master1200.jpg`, width: 1200, height: 853 },
-      { path: `${MANY_DIR}/152951687_p1_master1200.jpg`, width: 1200, height: 915 },
-      { path: `${MANY_DIR}/152951687_p2_master1200.jpg`, width: 1200, height: 798 },
-      { path: `${MANY_DIR}/152951687_p3_master1200.jpg`, width: 629, height: 1200 },
+      { path: `${MANY_DIR}/900000002_p0_master1200.jpg`, width: 1200, height: 853 },
+      { path: `${MANY_DIR}/900000002_p1_master1200.jpg`, width: 1200, height: 915 },
+      { path: `${MANY_DIR}/900000002_p2_master1200.jpg`, width: 1200, height: 798 },
+      { path: `${MANY_DIR}/900000002_p3_master1200.jpg`, width: 629, height: 1200 },
     ]);
-    expect(embed.description).toStartWith("全 14 枚 (最初の 4 枚を表示)\n\n冬コミ新刊");
+    expect(embed.description).toStartWith("全 14 枚 (最初の 4 枚を表示)\n\n14 枚の見本の作品");
   });
 
   test("タイトルは 70 バイト、説明は 350 バイトで切る", () => {
@@ -187,7 +187,7 @@ describe("buildEmbed", () => {
   test("ページ番号を指定するとその 1 枚だけを出す", () => {
     const embed = buildEmbed(many, manyPages, 5);
     expect(embed.images).toEqual([
-      { path: `${MANY_DIR}/152951687_p4_master1200.jpg`, width: 1200, height: 757 },
+      { path: `${MANY_DIR}/900000002_p4_master1200.jpg`, width: 1200, height: 757 },
     ]);
     expect(embed.description).toStartWith("全 14 枚中 5 枚目");
   });
@@ -195,10 +195,10 @@ describe("buildEmbed", () => {
   test("範囲外のページ番号は指定なしとして扱う", () => {
     const embed = buildEmbed(many, manyPages, 99);
     expect(embed.images.map((i) => i.path)).toEqual([
-      `${MANY_DIR}/152951687_p0_master1200.jpg`,
-      `${MANY_DIR}/152951687_p1_master1200.jpg`,
-      `${MANY_DIR}/152951687_p2_master1200.jpg`,
-      `${MANY_DIR}/152951687_p3_master1200.jpg`,
+      `${MANY_DIR}/900000002_p0_master1200.jpg`,
+      `${MANY_DIR}/900000002_p1_master1200.jpg`,
+      `${MANY_DIR}/900000002_p2_master1200.jpg`,
+      `${MANY_DIR}/900000002_p3_master1200.jpg`,
     ]);
     expect(embed.description).toStartWith("全 14 枚 (最初の 4 枚を表示)");
   });
@@ -206,7 +206,7 @@ describe("buildEmbed", () => {
   test("ページの一覧が取れなかったら 1 枚目だけを出し、ページ指定は効かせない", () => {
     const embed = buildEmbed(many, null, 5);
     expect(embed.images).toEqual([
-      { path: `${MANY_DIR}/152951687_p0_master1200.jpg`, width: 1200, height: 853 },
+      { path: `${MANY_DIR}/900000002_p0_master1200.jpg`, width: 1200, height: 853 },
     ]);
     expect(embed.description).toStartWith("全 14 枚 (最初の 1 枚を表示)");
   });
@@ -215,15 +215,15 @@ describe("buildEmbed", () => {
     const embed = buildEmbed(ugoira, null, null);
     expect(embed.images).toEqual([
       {
-        path: "/img/img-master/img/2026/12/07/00/18/41/152932082_master1200.jpg",
+        path: "/img/img-master/img/2026/01/01/12/00/01/900000001_master1200.jpg",
         width: 800,
         height: 800,
       },
     ]);
     expect(embed.description).toStartWith(
-      "うごイラ (1 枚目の静止画)\n\n誕生日だけどイラストとか特に何も用意してなかったので",
+      "うごイラ (1 枚目の静止画)\n\nうごイラの試験のために合成した説明文で",
     );
-    expect(embed.description).toContain("FANBOX：https://cafe.fanbox.cc/\n");
+    expect(embed.description).toContain("FANBOX：https://example.com/fanbox/\n");
   });
 
   test.each([
@@ -233,7 +233,7 @@ describe("buildEmbed", () => {
   ])("xRestrict %d の作品は画像を出さない", (xRestrict, note) => {
     const embed = buildEmbed({ ...tall, xRestrict }, tallPages, 1);
     expect(embed.images).toEqual([]);
-    expect(embed.description).toStartWith(`${note} · 全 2 枚\n\n宝具の真似`);
+    expect(embed.description).toStartWith(`${note} · 全 2 枚\n\n試験のために合成した`);
   });
 
   test("AI 生成作品は説明に書く", () => {
@@ -243,7 +243,7 @@ describe("buildEmbed", () => {
 
   test("画像の URL が許可する形でなければ出さない", () => {
     const original =
-      "https://i.pximg.net/img-original/img/2026/12/07/00/18/41/152932082_ugoira0.jpg";
+      "https://i.pximg.net/img-original/img/2026/01/01/12/00/01/900000001_ugoira0.jpg";
     expect(buildEmbed({ ...ugoira, urls: { regular: original } }, null, null).images).toEqual([]);
     expect(buildEmbed({ ...ugoira, urls: { regular: null } }, null, null).images).toEqual([]);
   });
@@ -252,25 +252,25 @@ describe("buildEmbed", () => {
 describe("renderHtml", () => {
   test("OG タグ、画像ごとの大きさ、oEmbed へのリンクを出す", () => {
     const html = renderHtml(buildEmbed(tall, tallPages, null), ORIGIN);
-    const dir = `${ORIGIN}/img/img-master/img/2026/12/08/02/13/07`;
-    expect(html).toContain('<meta property="og:title" content="何度見ても好きですあの宝具">');
+    const dir = `${ORIGIN}/img/img-master/img/2026/01/03/12/00/03`;
+    expect(html).toContain('<meta property="og:title" content="縦に長い 2 枚の見本">');
     expect(html).toContain(
       [
-        `<meta property="og:image" content="${dir}/152973883_p0_master1200.jpg">`,
+        `<meta property="og:image" content="${dir}/900000003_p0_master1200.jpg">`,
         '<meta property="og:image:width" content="698">',
         '<meta property="og:image:height" content="1200">',
-        `<meta property="og:image" content="${dir}/152973883_p1_master1200.jpg">`,
+        `<meta property="og:image" content="${dir}/900000003_p1_master1200.jpg">`,
         '<meta property="og:image:width" content="741">',
         '<meta property="og:image:height" content="1200">',
       ].join("\n"),
     );
     expect(html).toContain(
-      '<meta property="og:url" content="https://www.pixiv.net/artworks/152973883">',
+      '<meta property="og:url" content="https://www.pixiv.net/artworks/900000003">',
     );
     expect(html).toContain('<meta name="twitter:card" content="summary_large_image">');
-    expect(html).toContain('<meta property="og:pubdate" content="2026-12-07T17:13:00+00:00">');
+    expect(html).toContain('<meta property="og:pubdate" content="2026-01-03T03:00:00+00:00">');
     expect(html).toContain(
-      `<link rel="alternate" type="application/json+oembed" href="${ORIGIN}/oembed?id=152973883">`,
+      `<link rel="alternate" type="application/json+oembed" href="${ORIGIN}/oembed?id=900000003">`,
     );
     expect(html.match(/property="og:image"/g)).toHaveLength(2);
   });
@@ -311,8 +311,8 @@ describe("buildOembed", () => {
     expect(buildOembed(tall)).toEqual({
       version: "1.0",
       type: "link",
-      author_name: "幸永",
-      author_url: "https://www.pixiv.net/users/743604",
+      author_name: "見本の作者 C",
+      author_url: "https://www.pixiv.net/users/900000103",
       provider_name: "pixiv",
       provider_url: "https://www.pixiv.net",
     });
