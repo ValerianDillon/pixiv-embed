@@ -69,7 +69,7 @@ bun run dev      # wrangler dev で http://localhost:8787 に起動する
 型を使う lint はこのファイルを読むので、`mise run check` は型検査を lint より先に実行する。
 
 テストは pixiv への取得を偽の応答に置き換えて動かし、pixiv を呼ばない。
-`test/fixtures/` の JSON は、2026-12-09 に pixiv の ajax から取得した応答を、使う項目だけに絞ったものである。
+`test/fixtures/` の JSON は、2026-12-09 に pixiv の ajax から取得した応答である。作品情報は使わない項目の大半を除き、ページの一覧は応答のままにしている。
 
 手元で埋め込みの HTML を確認するには、Discord のクローラと同じ User-Agent で取得する。
 
