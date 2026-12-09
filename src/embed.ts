@@ -35,6 +35,8 @@ export interface Embed {
   // Component Embed の Media Gallery に出す画像 (10 枚まで) と、その下に添える本文。author が null なら使わない。
   gallery: EmbedImage[];
   galleryText: string;
+  // 年齢区分 (R-18 など)。Component Embed では本文を切っても残るよう、作者の行に書く。
+  rating: string | null;
 }
 
 // master1200 は長辺を 1200px に収めた縮小版で、元より大きくはしない (1200x2064 の作品で 698x1200 を実測)。
@@ -115,8 +117,10 @@ function collectImages(
   page: number | null,
   limit: number,
 ): { images: EmbedImage[]; selectedPage: number | null } {
+  // 使える URL が 1 ページも無い一覧は、取れなかった一覧と同じく表紙だけにする。
+  const usable = pages !== null && pages.some((p) => toProxyPath(p.urls.regular) !== null);
   const sources: { url: string | null; width: number; height: number }[] =
-    pages !== null && pages.length > 0
+    pages !== null && usable
       ? pages.map((p) => ({ url: p.urls.regular, width: p.width, height: p.height }))
       : [{ url: illust.urls.regular, width: illust.width, height: illust.height }];
   const selectedPage = page !== null && page >= 1 && page <= sources.length ? page : null;
@@ -142,24 +146,33 @@ export function buildEmbed(
   return {
     id: illust.illustId,
     title: truncateBytes(illust.illustTitle, TITLE_MAX_BYTES),
-    description: truncateBytes(bodyText(illust, images.length, validPage), DESCRIPTION_MAX_BYTES),
+    description: truncateBytes(
+      bodyText(illust, images.length, validPage, true),
+      DESCRIPTION_MAX_BYTES,
+    ),
     url: `${PIXIV_ORIGIN}/artworks/${illust.illustId}`,
     author: { name: illust.userName, url: `${PIXIV_ORIGIN}/users/${illust.userId}` },
     publishedAt: illust.createDate,
     images,
     gallery,
+    rating: restrictionLabel(illust),
     galleryText: truncateBytes(
-      bodyText(illust, gallery.length, validPage),
+      bodyText(illust, gallery.length, validPage, false),
       COMPONENT_TEXT_MAX_BYTES,
     ),
   };
 }
 
 // 補足、作品の説明文、タグの順に並べる。補足の「最初の n 枚を表示」は、出す先 (OG かギャラリーか) の枚数で書く。
-function bodyText(illust: IllustBody, shown: number, selectedPage: number | null): string {
+function bodyText(
+  illust: IllustBody,
+  shown: number,
+  selectedPage: number | null,
+  withRating: boolean,
+): string {
   const notes: string[] = [];
-  const restriction = restrictionLabel(illust);
-  if (restriction !== null) notes.push(restriction);
+  const rating = restrictionLabel(illust);
+  if (withRating && rating !== null) notes.push(rating);
   if (illust.illustType === 2) notes.push("うごイラ (1 枚目の静止画)");
   if (illust.aiType === 2) notes.push("AI 生成作品");
   if (illust.pageCount > 1) {
@@ -187,6 +200,7 @@ export function buildUnavailableEmbed(id: string): Embed {
     images: [],
     gallery: [],
     galleryText: "",
+    rating: null,
   };
 }
 
@@ -249,18 +263,29 @@ export function renderHtml(embed: Embed, origin: string): string {
 }
 
 const MARKDOWN_SYMBOL = /[\\*_~`|[\]()<>#-]/g;
-const URL_IN_TEXT = /https?:\/\/[^\s<>]+/g;
+const URL_IN_TEXT = /https?:\/\/[^\s<>()[\]]+/g;
+
+function escapeSymbols(text: string): string {
+  // 行頭の「1. 」は番号付きのリストになるので、点も打ち消す。
+  return text.replace(MARKDOWN_SYMBOL, "\\$&").replace(/^(\s*\d+)\./gm, "$1\\.");
+}
 
 // Discord の markdown で意味を持つ記号を、バックスラッシュで打ち消す。作品名やタグの記号を書式として解釈させないため。
-// 文中の URL は打ち消さない。バックスラッシュが入ると URL がそこで切れ、リンクにならなくなるため。
+// 本文の URL は打ち消さない。バックスラッシュが入ると URL がそこで切れ、リンクにならなくなるため。
+// URL の終わりは空白か括弧までとし、URL の直後の括弧は打ち消す。
 export function escapeMarkdown(text: string): string {
   let out = "";
   let last = 0;
   for (const match of text.matchAll(URL_IN_TEXT)) {
-    out += text.slice(last, match.index).replace(MARKDOWN_SYMBOL, "\\$&") + match[0];
+    out += escapeSymbols(text.slice(last, match.index)) + match[0];
     last = match.index + match[0].length;
   }
-  return out + text.slice(last).replace(MARKDOWN_SYMBOL, "\\$&");
+  return out + escapeSymbols(text.slice(last));
+}
+
+// リンクのラベル ([...]) の中は URL も含めてすべて打ち消す。ラベルの中の URL はリンクにならなくてよく、] でラベルが閉じるのを防ぐ。
+export function escapeLinkLabel(text: string): string {
+  return escapeSymbols(text);
 }
 
 // <script> の中に置くので、要素を閉じうる < と、HTML として解釈されうる > と & を \u の形にする。
@@ -278,7 +303,8 @@ function componentEmbed(
   origin: string,
   text: string,
 ) {
-  const heading = `## [${escapeMarkdown(embed.title)}](${embed.url})\n[${escapeMarkdown(author.name)}](${author.url})`;
+  const rating = embed.rating === null ? "" : ` · ${escapeLinkLabel(embed.rating)}`;
+  const heading = `## [${escapeLinkLabel(embed.title)}](${embed.url})\n[${escapeLinkLabel(author.name)}](${author.url})${rating}`;
   const content = text === "" ? heading : `${heading}\n\n${escapeMarkdown(text)}`;
   const components: unknown[] = [{ type: 10, content }];
   if (embed.gallery.length > 0) {

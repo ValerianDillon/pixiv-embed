@@ -18,7 +18,7 @@ const JPEG = new Uint8Array([0xff, 0xd8, 0xff]);
 // pixiv への取得を置き換える。URL ごとの応答を返し、呼ばれた URL と RequestInit を記録する。
 let fetchSpy: Mock<typeof fetch> | undefined;
 let calls: { url: string; init: RequestInit | undefined }[] = [];
-let routes: Record<string, () => Response | Promise<Response>> = {};
+let routes: Record<string, (init?: RequestInit) => Response | Promise<Response>> = {};
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -48,7 +48,7 @@ beforeEach(() => {
     const url = input instanceof Request ? input.url : String(input);
     calls.push({ url, init });
     const route = routes[url];
-    return route ? route() : new Response("not found", { status: 404 });
+    return route ? route(init) : new Response("not found", { status: 404 });
   };
   // bun の fetch の型は preconnect を持つので、何もしないものを足す。
   fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
@@ -105,6 +105,7 @@ describe("作品ページ", () => {
     expect(headers.get("Referer")).toBe("https://www.pixiv.net/");
     expect(headers.get("User-Agent")).toContain("pixiv-embed/0.1");
     expect(headers.get("Cookie")).toBeNull();
+    expect(calls[0]?.init?.redirect).toBe("manual");
     expect(calls[0]?.init?.signal).toBeInstanceOf(AbortSignal);
   });
 
@@ -311,11 +312,11 @@ describe("Cache API", () => {
     props: {},
   };
 
-  async function getCached(path: string): Promise<Response> {
+  async function getCached(path: string, env: { PIXIV_COOKIES?: string } = {}): Promise<Response> {
     const res = await app.request(
       `https://pixiv-embed.test${path}`,
       { headers: { "User-Agent": DISCORD_UA } },
-      {},
+      env,
       ctx,
     );
     await Promise.all(pending);
@@ -365,6 +366,35 @@ describe("Cache API", () => {
     expect(again.match(/property="og:image"/g)).toHaveLength(2);
     expect(calls).toEqual([]);
   });
+
+  test("画像の URL が欠けたままの作品情報とページの一覧は保存せず、HTML もキャッシュさせない", async () => {
+    routes[`${AJAX}/900000003`] = r18Missing;
+    routes[`${AJAX}/900000003/pages`] = () =>
+      json({ ...tallPages, body: tallPages.body.map((p) => ({ ...p, urls: { regular: null } })) });
+    const res = await getCached("/artworks/900000003", { PIXIV_COOKIES: "session1" });
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(await res.text()).toContain('content="R-18 · 全 2 枚');
+    expect([...store.keys()]).toEqual([]);
+  });
+
+  test("締め切りまでに画像の URL が取れなければ、取れた作品情報を保存しない", async () => {
+    // 1 つ目のアカウントは画像の URL を返さず、2 つ目は締め切りまで応答しない。どちらが先でも同じ結果になる。
+    routes[`${AJAX}/900000003`] = (init) => {
+      if (new Headers(init?.headers).get("Cookie") === "PHPSESSID=slow") {
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(new DOMException("", "TimeoutError")),
+          );
+        });
+      }
+      return r18Missing();
+    };
+    routes[`${AJAX}/900000003/pages`] = () => new Response("", { status: 503 });
+    const res = await getCached("/artworks/900000003", { PIXIV_COOKIES: "fast,slow" });
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(await res.text()).toContain('content="R-18');
+    expect(store.has("https://ajax-cache.pixiv-embed.internal/illust/900000003")).toBe(false);
+  }, 10_000);
 
   test("取得に失敗した作品情報は保存しない", async () => {
     await getCached("/artworks/404");
@@ -424,7 +454,33 @@ test("ほかの path は 404", async () => {
 
 const r18Missing = () =>
   json({ ...tallIllust, body: { ...tallIllust.body, xRestrict: 1, urls: { regular: null } } });
+
 const r18 = () => json({ ...tallIllust, body: { ...tallIllust.body, xRestrict: 1 } });
+
+// 1 枚の R-18 作品。Cookie が good のときだけ画像の URL を返し、ほかでは空文字を返す (null の場合は r18Missing で試す)。
+const SINGLE_IMG = "img-master/img/2026/12/08/02/13/07/900000003_master1200.jpg";
+function singleR18ByCookie(init?: RequestInit): Response {
+  const good = new Headers(init?.headers).get("Cookie") === "PHPSESSID=good";
+  const regular = good ? `https://i.pximg.net/${SINGLE_IMG}` : "";
+  return json({
+    ...tallIllust,
+    body: { ...tallIllust.body, xRestrict: 1, pageCount: 1, urls: { regular } },
+  });
+}
+
+// console.warn に出た行を集める。mockRestore は記録も消すので、戻す前に写しておく。
+function captureWarn(): { lines: () => string[]; restore: () => void } {
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  let saved: string[] | null = null;
+  const read = () => warn.mock.calls.map((args) => args.join(" "));
+  return {
+    lines: () => saved ?? read(),
+    restore: () => {
+      saved = read();
+      warn.mockRestore();
+    },
+  };
+}
 
 describe("pixiv のアカウントの Cookie", () => {
   test("PIXIV_COOKIES のアカウントの PHPSESSID を付けて取り、値を HTML に出さない", async () => {
@@ -434,13 +490,16 @@ describe("pixiv のアカウントの Cookie", () => {
     expect(urls()).toEqual([`${AJAX}/900000003`, `${AJAX}/900000003/pages`]);
     expect(cookieOf(0)).toBe("PHPSESSID=session1");
     expect(cookieOf(1)).toBe("PHPSESSID=session1");
+    expect(html).toContain('<meta property="og:title" content="縦に長い 2 枚の見本">');
     expect(html).not.toContain("session1");
   });
 
-  test("要求ごとに最初に使うアカウントをずらす", async () => {
+  test("要求ごとに最初に使うアカウントをずらし、取れたらほかのアカウントは使わない", async () => {
     const env = { PIXIV_COOKIES: "session1\nsession2" };
     await get("/artworks/900000001", DISCORD_UA, env);
+    expect(calls).toHaveLength(1);
     await get("/artworks/900000001", DISCORD_UA, env);
+    expect(calls).toHaveLength(2);
     expect(new Set([cookieOf(0), cookieOf(1)])).toEqual(
       new Set(["PHPSESSID=session1", "PHPSESSID=session2"]),
     );
@@ -448,7 +507,12 @@ describe("pixiv のアカウントの Cookie", () => {
 
   test("403 のアカウントは飛ばして次のアカウントで取り、最後はログインせずに取る", async () => {
     routes[`${AJAX}/900000001`] = () => json({ error: true, message: "x", body: [] }, 403);
-    await get("/artworks/900000001", DISCORD_UA, { PIXIV_COOKIES: "session1,session2" });
+    const log = captureWarn();
+    try {
+      await get("/artworks/900000001", DISCORD_UA, { PIXIV_COOKIES: "session1,session2" });
+    } finally {
+      log.restore();
+    }
     expect(urls()).toEqual([`${AJAX}/900000001`, `${AJAX}/900000001`, `${AJAX}/900000001`]);
     expect(new Set([cookieOf(0), cookieOf(1)])).toEqual(
       new Set(["PHPSESSID=session1", "PHPSESSID=session2"]),
@@ -456,49 +520,136 @@ describe("pixiv のアカウントの Cookie", () => {
     expect(cookieOf(2)).toBeNull();
   });
 
-  test("年齢制限のある作品で画像の URL が無ければ次のアカウントで取り直し、取れた画像を出す", async () => {
-    let first = true;
-    routes[`${AJAX}/900000003`] = () => {
-      const res = first ? r18Missing() : r18();
-      first = false;
-      return res;
+  test("画像の URL が無ければ次のアカウントで取り直し、取り直した応答の画像を出す", async () => {
+    routes[`${AJAX}/900000003`] = singleR18ByCookie;
+    const env = { PIXIV_COOKIES: "bad,good" };
+    const log = captureWarn();
+    let htmls: string[];
+    try {
+      // 始まりのアカウントは要求ごとに入れ替わるので、2 回のうち 1 回は bad から始まって取り直す。
+      htmls = [
+        await (await get("/artworks/900000003", DISCORD_UA, env)).text(),
+        await (await get("/artworks/900000003", DISCORD_UA, env)).text(),
+      ];
+    } finally {
+      log.restore();
+    }
+    expect(urls()).toEqual([`${AJAX}/900000003`, `${AJAX}/900000003`, `${AJAX}/900000003`]);
+    expect(calls.map((_, i) => cookieOf(i))).toContain("PHPSESSID=bad");
+    for (const html of htmls) {
+      expect(html).toContain(`content="https://pixiv-embed.test/img/${SINGLE_IMG}"`);
+    }
+    expect(log.lines()).toEqual([
+      "pixiv のアカウント 1 で illust/900000003 を取れない: 画像の URL が無い",
+    ]);
+  });
+
+  test("一部のページだけ URL の無い一覧は取り直し、指定したページの画像を出す", async () => {
+    routes[`${AJAX}/900000003`] = r18;
+    routes[`${AJAX}/900000003/pages`] = (init) => {
+      const good = new Headers(init?.headers).get("Cookie") === "PHPSESSID=good";
+      const body = tallPages.body.map((p, i) =>
+        good || i === 0 ? p : { ...p, urls: { regular: null } },
+      );
+      return json({ ...tallPages, body });
     };
-    const html = await (
-      await get("/artworks/900000003", DISCORD_UA, { PIXIV_COOKIES: "session1,session2" })
-    ).text();
-    expect(urls().slice(0, 2)).toEqual([`${AJAX}/900000003`, `${AJAX}/900000003`]);
-    expect(html.match(/property="og:image"/g)).toHaveLength(2);
+    const log = captureWarn();
+    try {
+      for (let i = 0; i < 2; i++) {
+        const html = await (
+          await get("/artworks/900000003/2", DISCORD_UA, { PIXIV_COOKIES: "bad,good" })
+        ).text();
+        expect(html).toContain("900000003_p1_master1200");
+      }
+    } finally {
+      log.restore();
+    }
   });
 
   test("どのアカウントでも画像の URL が無ければ、画像の無い埋め込みを出す", async () => {
     routes[`${AJAX}/900000003`] = r18Missing;
     routes[`${AJAX}/900000003/pages`] = () => json({ error: true, message: "x", body: [] }, 403);
-    const html = await (
-      await get("/artworks/900000003", DISCORD_UA, { PIXIV_COOKIES: "session1" })
-    ).text();
+    const log = captureWarn();
+    let res: Response;
+    try {
+      res = await get("/artworks/900000003", DISCORD_UA, { PIXIV_COOKIES: "session1" });
+    } finally {
+      log.restore();
+    }
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    const html = await res.text();
     expect(html).not.toContain("og:image");
     expect(html).toContain('content="R-18 · 全 2 枚');
   });
 
-  test("取得できない作品は、すべてのアカウントとログインなしで試してから諦め、順番だけをログに出す", async () => {
-    const warn = spyOn(console, "warn").mockImplementation(() => {});
+  test("取れない作品はすべてのアカウントとログインなしで試してから諦め、ログには順番と状態だけを出す", async () => {
+    routes[`${AJAX}/404`] = () =>
+      json({ error: true, message: "PHPSESSID=session1 session2", body: [] }, 404);
+    const log = captureWarn();
+    let html: string;
     try {
-      const html = await (
+      html = await (
         await get("/artworks/404", DISCORD_UA, { PIXIV_COOKIES: "session1,session2" })
       ).text();
-      expect(urls()).toEqual([`${AJAX}/404`, `${AJAX}/404`, `${AJAX}/404`]);
-      expect(html).toContain("作品情報を取得できなかった");
-      const logged = warn.mock.calls.map((args) => args.join(" "));
-      expect(logged).toHaveLength(2);
-      expect(logged.join("\n")).not.toContain("session");
-      expect(logged.join("\n")).toMatch(/アカウント [12] で illust\/404 を取れない/);
     } finally {
-      warn.mockRestore();
+      log.restore();
     }
+    expect(urls()).toEqual([`${AJAX}/404`, `${AJAX}/404`, `${AJAX}/404`]);
+    expect(html).toContain("作品情報を取得できなかった");
+    expect(log.lines().toSorted()).toEqual([
+      "pixiv のアカウント 1 で illust/404 を取れない: HTTP 404",
+      "pixiv のアカウント 2 で illust/404 を取れない: HTTP 404",
+    ]);
   });
 
-  test("header を壊す文字を含む値は使わない", async () => {
-    await get("/artworks/900000001", DISCORD_UA, { PIXIV_COOKIES: "bad;value\r\nX: y" });
-    expect(cookieOf(0)).toBeNull();
+  test("リダイレクトには従わず、次のアカウントで取る", async () => {
+    let first = true;
+    routes[`${AJAX}/900000001`] = () => {
+      if (!first) return json(ugoiraIllust);
+      first = false;
+      return new Response(null, { status: 302, headers: { Location: "https://evil.example/" } });
+    };
+    const log = captureWarn();
+    let html: string;
+    try {
+      html = await (
+        await get("/artworks/900000001", DISCORD_UA, { PIXIV_COOKIES: "session1,session2" })
+      ).text();
+    } finally {
+      log.restore();
+    }
+    expect(urls()).toEqual([`${AJAX}/900000001`, `${AJAX}/900000001`]);
+    expect(calls.every((c) => c.init?.redirect === "manual")).toBe(true);
+    expect(html).toContain("og:image");
+    expect(log.lines()).toHaveLength(1);
+    expect(log.lines()[0]).toMatch(
+      /^pixiv のアカウント [12] で illust\/900000001 を取れない: HTTP 302$/,
+    );
+  });
+
+  test("header を壊す値は使わず、残りの値を PIXIV_COOKIES での順番のまま使う", async () => {
+    routes[`${AJAX}/900000001`] = () => json({ error: true, message: "x", body: [] }, 403);
+    const log = captureWarn();
+    try {
+      await get("/artworks/900000001", DISCORD_UA, { PIXIV_COOKIES: "bad;value\r\nX: y,good" });
+    } finally {
+      log.restore();
+    }
+    expect(calls.map((_, i) => cookieOf(i))).toEqual(["PHPSESSID=good", null]);
+    expect(log.lines()).toContain("PIXIV_COOKIES の 1 番目は PHPSESSID の値の形でないので使わない");
+    expect(log.lines()).toContain("pixiv のアカウント 3 で illust/900000001 を取れない: HTTP 403");
+  });
+});
+
+describe("公開範囲", () => {
+  test("全体公開でない作品は、取れても出さない", async () => {
+    routes[`${AJAX}/900000003`] = () =>
+      json({ ...tallIllust, body: { ...tallIllust.body, restrict: 1 } });
+    const html = await (
+      await get("/artworks/900000003", DISCORD_UA, { PIXIV_COOKIES: "s" })
+    ).text();
+    expect(html).toContain("作品情報を取得できなかった");
+    expect(html).not.toContain("縦に長い");
+    expect((await get("/oembed?id=900000003")).status).toBe(404);
   });
 });

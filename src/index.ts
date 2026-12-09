@@ -6,7 +6,7 @@ import { cachedAjax, edgeCache, matchOrMiss } from "./cache";
 import { isCrawler } from "./crawler";
 import type { Embed } from "./embed";
 import { buildEmbed, buildOembed, buildUnavailableEmbed, renderHtml } from "./embed";
-import type { IllustBody, PageBody } from "./pixiv";
+import type { IllustBody, PageBody, Session } from "./pixiv";
 import {
   fetchIllust,
   fetchPages,
@@ -32,7 +32,7 @@ type AppContext = Context<{ Bindings: Bindings }>;
 
 const app = new Hono<{ Bindings: Bindings }>();
 
-function sessionsOf(c: AppContext): string[] {
+function sessionsOf(c: AppContext): Session[] {
   return parseSessions(c.env?.PIXIV_COOKIES);
 }
 
@@ -48,7 +48,12 @@ function waitUntilOf(c: AppContext): WaitUntil {
   }
 }
 
-async function loadIllust(c: AppContext, id: string): Promise<IllustBody | null> {
+// 公開範囲が全体公開でない作品は、置いたアカウントだけに見えている作品なので、取れなかったものとして扱う。
+// complete は、取りに行った情報がすべて取れたかを表す。取れなかった分を補った埋め込みは、HTTP のキャッシュに残さない。
+async function loadIllust(
+  c: AppContext,
+  id: string,
+): Promise<{ illust: IllustBody | null; complete: boolean }> {
   const result = await cachedAjax(
     `illust/${id}`,
     AJAX_TTL_SECONDS,
@@ -56,19 +61,20 @@ async function loadIllust(c: AppContext, id: string): Promise<IllustBody | null>
     parseIllustFor(id),
     waitUntilOf(c),
   );
-  return result.ok ? result.body : null;
+  if (!result.ok || result.body.restrict !== 0) return { illust: null, complete: false };
+  return { illust: result.body, complete: result.partial !== true };
 }
 
-// complete は、取りに行った情報がすべて取れたかを表す。取れなかった分を補った埋め込みは、HTTP のキャッシュに残さない。
 async function loadEmbed(
   c: AppContext,
   id: string,
   page: number | null,
 ): Promise<{ embed: Embed; complete: boolean }> {
-  const illust = await loadIllust(c, id);
+  const loaded = await loadIllust(c, id);
+  const illust = loaded.illust;
   if (illust === null) return { embed: buildUnavailableEmbed(id), complete: false };
   let pages: PageBody[] | null = null;
-  let complete = true;
+  let complete = loaded.complete;
   if (illust.pageCount > 1) {
     const result = await cachedAjax(
       `illust/${id}/pages`,
@@ -79,7 +85,7 @@ async function loadEmbed(
     );
     // ページの一覧が取れなくても 1 枚目だけで埋め込みは作れる。
     pages = result.ok ? result.body : null;
-    complete = result.ok;
+    complete &&= result.ok && result.partial !== true;
   }
   return { embed: buildEmbed(illust, pages, page), complete };
 }
@@ -121,7 +127,7 @@ app.get("/member_illust.php", (c) => artwork(c, c.req.query("illust_id"), undefi
 app.get("/oembed", async (c) => {
   const id = c.req.query("id");
   if (id === undefined || !isIllustId(id)) return c.json({ error: "invalid id" }, 400);
-  const illust = await loadIllust(c, id);
+  const { illust } = await loadIllust(c, id);
   if (illust === null) return c.json({ error: "not found" }, 404);
   c.header("Cache-Control", "public, max-age=300");
   return c.json(buildOembed(illust));

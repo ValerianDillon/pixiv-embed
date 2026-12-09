@@ -5,8 +5,8 @@ import {
   buildOembed,
   buildUnavailableEmbed,
   commentToText,
-  COMPONENT_EMBED_MAX_BYTES,
   componentEmbedPayload,
+  escapeLinkLabel,
   escapeMarkdown,
   masterSize,
   renderHtml,
@@ -85,6 +85,7 @@ describe("parseIllust と parsePages", () => {
         "illustTitle",
         "illustType",
         "pageCount",
+        "restrict",
         "tags",
         "urls",
         "userId",
@@ -103,6 +104,7 @@ describe("parseIllust と parsePages", () => {
     ["配列", []],
     ["xRestrict がない", { ...tallIllust.body, xRestrict: undefined }],
     ["xRestrict が文字列", { ...tallIllust.body, xRestrict: "0" }],
+    ["restrict がない", { ...tallIllust.body, restrict: undefined }],
     ["urls がない", { ...tallIllust.body, urls: undefined }],
     ["urls.regular が数値", { ...tallIllust.body, urls: { regular: 1 } }],
     ["tags がない", { ...tallIllust.body, tags: undefined }],
@@ -209,6 +211,15 @@ describe("buildEmbed", () => {
     expect(embed.description).toStartWith("全 14 枚 (最初の 4 枚を表示)");
   });
 
+  test("使える URL が 1 ページも無い一覧は、取れなかった一覧と同じく表紙だけを出す", () => {
+    const empty = manyPages.map((p) => ({ ...p, urls: { regular: null } }));
+    const embed = buildEmbed(many, empty, null);
+    expect(embed.images).toEqual([
+      { path: `${MANY_DIR}/900000002_p0_master1200.jpg`, width: 1200, height: 853 },
+    ]);
+    expect(embed.gallery).toEqual(embed.images);
+  });
+
   test("ページの一覧が取れなかったら 1 枚目だけを出し、ページ指定は効かせない", () => {
     const embed = buildEmbed(many, null, 5);
     expect(embed.images).toEqual([
@@ -312,7 +323,15 @@ describe("renderHtml", () => {
   });
 });
 
-// renderHtml が出した Component Embed の JSON を取り出す。
+// renderHtml が出した Component Embed の <script> の中身を、JSON として解く前のまま取り出す。
+function rawPayloadOf(html: string): string {
+  const match =
+    /<script id="discord:component-embed" type="application\/json">(.*?)<\/script>/s.exec(html);
+  if (match?.[1] === undefined) throw new Error("component embed not found");
+  return match[1];
+}
+
+// 同じ <script> の中身を JSON として解く。
 function componentOf(html: string): {
   component: {
     type: number;
@@ -320,10 +339,7 @@ function componentOf(html: string): {
     components: { type: number; content?: string; items?: { media: { url: string } }[] }[];
   };
 } {
-  const match =
-    /<script id="discord:component-embed" type="application\/json">(.*?)<\/script>/s.exec(html);
-  if (match?.[1] === undefined) throw new Error("component embed not found");
-  return JSON.parse(match[1]);
+  return JSON.parse(rawPayloadOf(html));
 }
 
 describe("Component Embed", () => {
@@ -357,53 +373,73 @@ describe("Component Embed", () => {
     expect(componentOf(renderHtml(embed, ORIGIN)).component.components).toHaveLength(1);
   });
 
-  test("<script> を閉じうる文字を JSON の中に生で置かない", () => {
+  test("<script> を閉じうる文字を、HTML に出した JSON の中に生で置かない", () => {
     const embed = buildEmbed(
       { ...ugoira, illustTitle: "</script><b>&", illustComment: "a\u2028b" },
       null,
       null,
     );
     const html = renderHtml(embed, ORIGIN);
-    const payload = componentEmbedPayload(embed, ORIGIN) ?? "";
-    expect(payload).not.toMatch(/[<>&\u2028\u2029]/);
     expect(html.match(/<\/script>/g)).toHaveLength(1);
-    expect(componentOf(html).component.components[0]?.content).toContain(
+    expect(rawPayloadOf(html)).not.toMatch(/[<>&\u2028\u2029]/);
+    expect(componentOf(html).component.components[0]?.content).toStartWith(
       "## [\\</script\\>\\<b\\>&]",
     );
   });
 
-  test("JSON が 3000 バイトを超えるときは本文を短くして収める", () => {
+  test("JSON が 3000 バイトを超えるときは本文を短くして収め、年齢区分は作者の行に残す", () => {
     const embed = buildEmbed(
-      { ...many, illustComment: "<".repeat(2000), tags: { tags: [] } },
+      { ...many, xRestrict: 1, illustComment: "<".repeat(2000), tags: { tags: [] } },
       manyPages,
       null,
     );
-    const payload = componentEmbedPayload(embed, ORIGIN) ?? "";
-    expect(new TextEncoder().encode(payload).length).toBeLessThanOrEqual(COMPONENT_EMBED_MAX_BYTES);
-    const content = componentOf(renderHtml(embed, ORIGIN)).component.components[0]?.content ?? "";
-    expect(content).toStartWith("## [見本の表紙&裏表紙");
+    const html = renderHtml(embed, ORIGIN);
+    expect(new TextEncoder().encode(rawPayloadOf(html)).length).toBeLessThanOrEqual(3000);
+    const content = componentOf(html).component.components[0]?.content ?? "";
+    expect(content.split("\n")[1]).toBe(
+      "[Sample\\-B](https://www.pixiv.net/users/900000102) · R\\-18",
+    );
     expect(content).toEndWith("…");
     expect(content.length).toBeLessThan(escapeMarkdown(embed.galleryText).length);
+    expect(componentOf(html).component.components[1]?.items).toHaveLength(10);
   });
 
-  test("本文を空にしても収まらないほど origin が長ければ、Component Embed を出さない", () => {
+  test("本文を空にしても収まらないほど origin が長ければ、Component Embed を出さず OG だけにする", () => {
     const longOrigin = `https://${"a".repeat(300)}.example`;
     const embed = buildEmbed(many, manyPages, null);
     expect(componentEmbedPayload(embed, longOrigin)).toBeNull();
-    expect(renderHtml(embed, longOrigin)).not.toContain("discord:component-embed");
+    const html = renderHtml(embed, longOrigin);
+    expect(html).not.toContain("discord:component-embed");
+    expect(html).toContain('<meta property="og:title" content="見本の表紙&amp;裏表紙 (14 枚)">');
+    expect(html.match(/property="og:image"/g)).toHaveLength(4);
   });
 
   test("取得できなかった作品には出さない", () => {
-    expect(renderHtml(buildUnavailableEmbed("123"), ORIGIN)).not.toContain(
-      "discord:component-embed",
-    );
+    const html = renderHtml(buildUnavailableEmbed("123"), ORIGIN);
+    expect(html).not.toContain("discord:component-embed");
+    expect(html).toContain('<meta property="og:title" content="pixiv の作品 123">');
   });
 });
 
-describe("escapeMarkdown", () => {
+describe("escapeMarkdown と escapeLinkLabel", () => {
   test("書式の記号を打ち消し、文中の URL はそのまま残す", () => {
     expect(escapeMarkdown("a_b *c* [d](e) #tag > x https://example.com/a_b-c?q=1 end_")).toBe(
       "a\\_b \\*c\\* \\[d\\]\\(e\\) \\#tag \\> x https://example.com/a_b-c?q=1 end\\_",
+    );
+  });
+
+  test("URL の直後の括弧と、行頭の番号付きリストを打ち消す", () => {
+    expect(escapeMarkdown("[告知 https://example.com/info] (https://example.com/a)")).toBe(
+      "\\[告知 https://example.com/info\\] \\(https://example.com/a\\)",
+    );
+    expect(escapeMarkdown("1. お知らせ\n 2. 次\n3 番目. ではない")).toBe(
+      "1\\. お知らせ\n 2\\. 次\n3 番目. ではない",
+    );
+  });
+
+  test("リンクのラベルでは URL も打ち消し、] でラベルが閉じないようにする", () => {
+    expect(escapeLinkLabel("[告知 https://example.com/a_b]")).toBe(
+      "\\[告知 https://example.com/a\\_b\\]",
     );
   });
 });
