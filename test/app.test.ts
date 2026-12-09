@@ -457,7 +457,38 @@ describe("取得の失敗のログ", () => {
   test("pixiv のエラーの本文はログに出さず、状態だけを出す", async () => {
     const lines = await warnings("/artworks/404");
     expect(lines).toEqual([
-      "pixiv の illust/404 を取れない: pixiv がエラーを返した (HTTP 404、Content-Type: application/json、cf-mitigated: なし)",
+      "pixiv の illust/404 を取れない: エラーの応答 (HTTP 404、Content-Type: application/json、cf-mitigated: なし)",
+    ]);
+  });
+
+  test("Cloudflare が JSON で返した拒否は error_code をログに出す", async () => {
+    routes[`${AJAX}/900000003`] = () =>
+      json({ error_code: 1010, error_name: "browser_signature_banned", title: "x" }, 403);
+    expect(await warnings("/artworks/900000003")).toEqual([
+      "pixiv の illust/900000003 を取れない: エラーの応答 (HTTP 403、Content-Type: application/json、cf-mitigated: なし、error_code: 1010)",
+    ]);
+  });
+
+  test("本文を読めないときと、JSON の形が違うときを分けてログに出す", async () => {
+    routes[`${AJAX}/900000003`] = () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(new Error("broken"));
+          },
+        }),
+        { headers: { "Content-Type": "application/json" } },
+      );
+    expect(await warnings("/artworks/900000003")).toEqual([
+      "pixiv の illust/900000003 を取れない: 応答の本文を読めない (HTTP 200、Content-Type: application/json、cf-mitigated: なし)",
+    ]);
+    routes[`${AJAX}/900000003`] = () => json(null);
+    expect(await warnings("/artworks/900000003")).toEqual([
+      "pixiv の illust/900000003 を取れない: 応答の形が違う (HTTP 200、Content-Type: application/json、cf-mitigated: なし)",
+    ]);
+    routes[`${AJAX}/900000003`] = () => json({ error: false });
+    expect(await warnings("/artworks/900000003")).toEqual([
+      "pixiv の illust/900000003 を取れない: 作品情報の形が違う (HTTP 200、Content-Type: application/json、cf-mitigated: なし)",
     ]);
   });
 
@@ -476,8 +507,9 @@ describe("取得の失敗のログ", () => {
         status: 403,
         headers: { "Content-Type": `text/html<script>${"a".repeat(80)}` },
       });
-    const [line] = await warnings("/artworks/900000003");
     // 「text/htmlscript」の 15 文字と a の 45 文字で 60 文字になる。
-    expect(line).toContain(`Content-Type: text/htmlscript${"a".repeat(45)}、`);
+    expect(await warnings("/artworks/900000003")).toEqual([
+      `pixiv の illust/900000003 を取れない: 応答が JSON でない (HTTP 403、Content-Type: text/htmlscript${"a".repeat(45)}、cf-mitigated: なし)`,
+    ]);
   });
 });

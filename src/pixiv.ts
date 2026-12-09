@@ -148,9 +148,16 @@ async function fetchAjax<T>(
     return { ok: false, message: "pixiv に接続できない" };
   }
   const detail = `HTTP ${res.status}、Content-Type: ${headerForLog(res, "Content-Type")}、cf-mitigated: ${headerForLog(res, "cf-mitigated")}`;
+  let text: string;
+  try {
+    text = await res.text();
+  } catch {
+    console.warn(`pixiv の ${path} を取れない: 応答の本文を読めない (${detail})`);
+    return { ok: false, message: "pixiv の応答を読めない" };
+  }
   let json: unknown;
   try {
-    json = await res.json();
+    json = JSON.parse(text);
   } catch {
     console.warn(`pixiv の ${path} を取れない: 応答が JSON でない (${detail})`);
     return { ok: false, message: "pixiv の応答が JSON でない" };
@@ -160,7 +167,9 @@ async function fetchAjax<T>(
     return { ok: false, message: "pixiv の応答の形が違う" };
   }
   if (!res.ok || json.error !== false) {
-    console.warn(`pixiv の ${path} を取れない: pixiv がエラーを返した (${detail})`);
+    // pixiv の前段の Cloudflare は、拒否を JSON で返すとき数値の error_code を付ける。pixiv 自身のエラーには無い。
+    const code = isNumber(json.error_code) ? `、error_code: ${json.error_code}` : "";
+    console.warn(`pixiv の ${path} を取れない: エラーの応答 (${detail}${code})`);
     return { ok: false, message: `HTTP ${res.status}` };
   }
   const body = parse(json.body);
