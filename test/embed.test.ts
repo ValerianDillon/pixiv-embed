@@ -29,7 +29,7 @@ const ugoira: IllustBody = must(parseIllust(ugoiraIllust.body));
 const tallPages: PageBody[] = must(parsePages(tallPagesJson.body));
 const manyPages: PageBody[] = must(parsePages(manyPagesJson.body));
 const ORIGIN = "https://pixiv-embed.example.workers.dev";
-const MANY_DIR = "/img/img-master/img/2026/01/02/13/45/07";
+const MANY_DIR = "/img/img-master/img/2026/12/07/16/44/43";
 
 describe("masterSize", () => {
   test("長辺を 1200 に収める (実測: 1200x2064 → 698x1200)", () => {
@@ -91,7 +91,7 @@ describe("parseIllust と parsePages", () => {
       ].toSorted(),
     );
     expect(tall.urls).toEqual({
-      regular: "https://i.pximg.net/img-master/img/2026/01/03/14/56/18/900000003_p0_master1200.jpg",
+      regular: "https://i.pximg.net/img-master/img/2026/12/08/02/13/07/900000003_p0_master1200.jpg",
     });
   });
 
@@ -139,12 +139,12 @@ describe("buildEmbed", () => {
     const embed = buildEmbed(tall, tallPages, null);
     expect(embed.images).toEqual([
       {
-        path: "/img/img-master/img/2026/01/03/14/56/18/900000003_p0_master1200.jpg",
+        path: "/img/img-master/img/2026/12/08/02/13/07/900000003_p0_master1200.jpg",
         width: 698,
         height: 1200,
       },
       {
-        path: "/img/img-master/img/2026/01/03/14/56/18/900000003_p1_master1200.jpg",
+        path: "/img/img-master/img/2026/12/08/02/13/07/900000003_p1_master1200.jpg",
         width: 741,
         height: 1200,
       },
@@ -215,7 +215,7 @@ describe("buildEmbed", () => {
     const embed = buildEmbed(ugoira, null, null);
     expect(embed.images).toEqual([
       {
-        path: "/img/img-master/img/2026/01/01/12/34/56/900000001_master1200.jpg",
+        path: "/img/img-master/img/2026/12/07/00/18/41/900000001_master1200.jpg",
         width: 800,
         height: 800,
       },
@@ -243,7 +243,7 @@ describe("buildEmbed", () => {
 
   test("画像の URL が許可する形でなければ出さない", () => {
     const original =
-      "https://i.pximg.net/img-original/img/2026/01/01/12/34/56/900000001_ugoira0.jpg";
+      "https://i.pximg.net/img-original/img/2026/12/07/00/18/41/900000001_ugoira0.jpg";
     expect(buildEmbed({ ...ugoira, urls: { regular: original } }, null, null).images).toEqual([]);
     expect(buildEmbed({ ...ugoira, urls: { regular: null } }, null, null).images).toEqual([]);
   });
@@ -252,7 +252,7 @@ describe("buildEmbed", () => {
 describe("renderHtml", () => {
   test("OG タグ、画像ごとの大きさ、oEmbed へのリンクを出す", () => {
     const html = renderHtml(buildEmbed(tall, tallPages, null), ORIGIN);
-    const dir = `${ORIGIN}/img/img-master/img/2026/01/03/14/56/18`;
+    const dir = `${ORIGIN}/img/img-master/img/2026/12/08/02/13/07`;
     expect(html).toContain('<meta property="og:title" content="縦に長い 2 枚の見本">');
     expect(html).toContain(
       [
@@ -268,7 +268,7 @@ describe("renderHtml", () => {
       '<meta property="og:url" content="https://www.pixiv.net/artworks/900000003">',
     );
     expect(html).toContain('<meta name="twitter:card" content="summary_large_image">');
-    expect(html).toContain('<meta property="og:pubdate" content="2026-01-03T05:56:00+00:00">');
+    expect(html).toContain('<meta property="og:pubdate" content="2026-12-07T17:13:00+00:00">');
     expect(html).toContain(
       `<link rel="alternate" type="application/json+oembed" href="${ORIGIN}/oembed?id=900000003">`,
     );
