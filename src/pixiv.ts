@@ -148,8 +148,16 @@ async function fetchAjax<T>(
   return body === null ? { ok: false, message: "pixiv の応答の形が違う" } : { ok: true, body };
 }
 
+// 要求した作品と違う作品の情報を、その作品のものとして使ったりキャッシュしたりしないよう、ID を照合する。
+export function parseIllustFor(id: string): (body: unknown) => IllustBody | null {
+  return (body) => {
+    const illust = parseIllust(body);
+    return illust !== null && illust.illustId === id ? illust : null;
+  };
+}
+
 export function fetchIllust(id: string): Promise<FetchResult<IllustBody>> {
-  return fetchAjax(`illust/${id}`, parseIllust);
+  return fetchAjax(`illust/${id}`, parseIllustFor(id));
 }
 
 export function fetchPages(id: string): Promise<FetchResult<PageBody[]>> {
