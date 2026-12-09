@@ -124,28 +124,63 @@ export function parsePages(body: unknown): PageBody[] | null {
   return pages;
 }
 
+// ヘッダの値をログに出すときは、英数字と一部の記号だけを 60 文字まで残す。上流の任意の文字列をそのまま出さないため。
+function headerForLog(res: Response, name: string): string {
+  const value = res.headers.get(name);
+  return value === null ? "なし" : value.replaceAll(/[^\w./+;= -]/g, "").slice(0, 60);
+}
+
+// 失敗の理由を Workers Logs に出す。pixiv のエラーの本文や例外の文言は出さず、状態とヘッダだけを出す。
+// 本番の Worker から取れないときに、pixiv の前段の Cloudflare が弾いたのか (cf-mitigated、HTML の 403)、作品が無いのかを見分けるため。
 async function fetchAjax<T>(
   path: string,
   parse: (body: unknown) => T | null,
 ): Promise<FetchResult<T>> {
   let res: Response;
-  let json: unknown;
   try {
     res = await fetch(`${PIXIV_ORIGIN}/ajax/${path}`, {
       headers: { ...UPSTREAM_HEADERS, Accept: "application/json" },
       signal: AbortSignal.timeout(AJAX_TIMEOUT_MS),
     });
-    json = await res.json();
   } catch (error) {
-    return { ok: false, message: `pixiv から取得できない: ${String(error)}` };
+    const name = error instanceof Error ? error.name : "不明";
+    console.warn(`pixiv の ${path} を取れない: 接続できない (${name})`);
+    return { ok: false, message: "pixiv に接続できない" };
   }
-  if (!isObject(json)) return { ok: false, message: "pixiv の応答の形が違う" };
+  // cf-mitigated と cf-error-type は、Cloudflare が自分で応答を作ったときに付ける。pixiv が返した応答には無い。
+  const detail = `HTTP ${res.status}、Content-Type: ${headerForLog(res, "Content-Type")}、cf-mitigated: ${headerForLog(res, "cf-mitigated")}、cf-error-type: ${headerForLog(res, "cf-error-type")}`;
+  let text: string;
+  try {
+    text = await res.text();
+  } catch {
+    console.warn(`pixiv の ${path} を取れない: 応答の本文を読めない (${detail})`);
+    return { ok: false, message: "pixiv の応答を読めない" };
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    console.warn(`pixiv の ${path} を取れない: 応答が JSON でない (${detail})`);
+    return { ok: false, message: "pixiv の応答が JSON でない" };
+  }
+  if (!isObject(json)) {
+    console.warn(`pixiv の ${path} を取れない: 応答の形が違う (${detail})`);
+    return { ok: false, message: "pixiv の応答の形が違う" };
+  }
   if (!res.ok || json.error !== false) {
-    const message = isString(json.message) && json.message !== "" ? json.message : "";
-    return { ok: false, message: message || `HTTP ${res.status}` };
+    // pixiv の前段の Cloudflare は、拒否を JSON で返すとき数値の error_code を付ける。pixiv 自身のエラーには無い。
+    const code = isNumber(json.error_code) ? `、error_code: ${json.error_code}` : "";
+    // pixiv 自身の応答は error を真偽値で持つ。持たなければ、pixiv の前段など別のところが作った応答である。
+    const shape = typeof json.error === "boolean" ? "pixiv の形" : "pixiv の形でない";
+    console.warn(`pixiv の ${path} を取れない: エラーの応答 (${detail}、${shape}${code})`);
+    return { ok: false, message: `HTTP ${res.status}` };
   }
   const body = parse(json.body);
-  return body === null ? { ok: false, message: "pixiv の応答の形が違う" } : { ok: true, body };
+  if (body === null) {
+    console.warn(`pixiv の ${path} を取れない: 作品情報の形が違う (${detail})`);
+    return { ok: false, message: "pixiv の応答の形が違う" };
+  }
+  return { ok: true, body };
 }
 
 // 要求した作品と違う作品の情報を、その作品のものとして使ったりキャッシュしたりしないよう、ID を照合する。
