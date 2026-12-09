@@ -435,6 +435,14 @@ describe("Cache API", () => {
     expect(res.headers.get("Cache-Control")).toBe("no-store");
   });
 
+  test("公開範囲が全体公開でない作品の情報は保存しない", async () => {
+    routes[`${AJAX}/900000003`] = () =>
+      json({ ...tallIllust, body: { ...tallIllust.body, restrict: 1 } });
+    const html = await (await getCached("/artworks/900000003")).text();
+    expect(html).toContain("作品情報を取得できなかった");
+    expect(putKeys).toEqual([]);
+  });
+
   test("取得に失敗した作品情報は保存しない", async () => {
     await getCached("/artworks/404");
     expect([...store.keys()]).toEqual([]);
@@ -593,17 +601,28 @@ describe("pixiv のアカウントの Cookie", () => {
       return json({ ...tallPages, body });
     };
     const log = captureWarn();
-    let html: string;
     try {
-      html = await (
-        await get("/artworks/900000003", DISCORD_UA, { PIXIV_COOKIES: "session1,session2" })
-      ).text();
+      // 始まりのアカウントは要求ごとに入れ替わるので、2 回で session2 が先の順と後の順の両方を通る。
+      for (let i = 0; i < 2; i++) {
+        const html = await (
+          await get("/artworks/900000003", DISCORD_UA, { PIXIV_COOKIES: "session1,session2" })
+        ).text();
+        expect(html.match(/property="og:image"/g)).toHaveLength(2);
+        expect(html).toContain("900000003_p0_master1200");
+        expect(html).toContain("900000003_p1_master1200");
+      }
     } finally {
       log.restore();
     }
-    expect(html.match(/property="og:image"/g)).toHaveLength(2);
-    expect(html).toContain("900000003_p0_master1200");
-    expect(html).toContain("900000003_p1_master1200");
+    // 1 回の要求でページの一覧を 3 回 (アカウント 2 つとログインなし) 取るので、各回の最初は 0 番目と 3 番目。
+    const pageCookies = calls.flatMap((c, i) =>
+      c.url === `${AJAX}/900000003/pages` ? [cookieOf(i)] : [],
+    );
+    expect(pageCookies).toHaveLength(6);
+    expect([pageCookies[0], pageCookies[3]].map(String).toSorted()).toEqual([
+      "PHPSESSID=session1",
+      "PHPSESSID=session2",
+    ]);
   });
 
   test("403 のアカウントは飛ばして次のアカウントで取り、最後はログインせずに取る", async () => {

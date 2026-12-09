@@ -6,7 +6,7 @@ import { cachedAjax, edgeCache, matchOrMiss } from "./cache";
 import { isCrawler } from "./crawler";
 import type { Embed } from "./embed";
 import { buildEmbed, buildOembed, buildUnavailableEmbed, renderHtml } from "./embed";
-import type { IllustBody, PageBody, Session } from "./pixiv";
+import type { FetchResult, IllustBody, PageBody, Session } from "./pixiv";
 import {
   fetchIllust,
   fetchPages,
@@ -55,10 +55,16 @@ async function loadIllust(
   c: AppContext,
   id: string,
 ): Promise<{ illust: IllustBody | null; complete: boolean }> {
+  // 全体公開でない作品の情報は共有の Cache API に保存しない。保存すると、公開範囲を見ない古いバージョンに戻したときに出てしまう。
   const result = await cachedAjax(
     `illust/${id}`,
     AJAX_TTL_SECONDS,
-    () => fetchIllust(id, sessionsOf(c)),
+    async (): Promise<FetchResult<IllustBody>> => {
+      const fetched = await fetchIllust(id, sessionsOf(c));
+      return fetched.ok && fetched.body.restrict !== 0
+        ? { ok: false, message: "公開範囲が全体公開でない" }
+        : fetched;
+    },
     parseIllustFor(id),
     waitUntilOf(c),
   );
