@@ -11,6 +11,7 @@ import {
   fetchIllust,
   fetchPages,
   isIllustId,
+  pagesMissingImages,
   parseIllustFor,
   parsePages,
   parseSessions,
@@ -79,13 +80,14 @@ async function loadEmbed(
     const result = await cachedAjax(
       `illust/${id}/pages`,
       AJAX_TTL_SECONDS,
-      () => fetchPages(id, sessionsOf(c)),
+      () => fetchPages(id, illust.pageCount, sessionsOf(c)),
       parsePages,
       waitUntilOf(c),
     );
     // ページの一覧が取れなくても 1 枚目だけで埋め込みは作れる。
+    // 欠けの確認は保存した一覧にもかける。保存した時の作品のページ数が今と違うことがあるため。
     pages = result.ok ? result.body : null;
-    complete &&= result.ok && result.partial !== true;
+    complete &&= pages !== null && pagesMissingImages(pages, illust.pageCount) === 0;
   }
   return { embed: buildEmbed(illust, pages, page), complete };
 }

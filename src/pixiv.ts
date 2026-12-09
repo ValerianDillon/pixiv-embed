@@ -67,11 +67,10 @@ function isPositiveInt(value: unknown): value is number {
   return isNumber(value) && Number.isInteger(value) && value > 0;
 }
 
-function regularUrl(urls: unknown): string | null | undefined {
-  if (!isObject(urls)) return undefined;
-  const regular = urls.regular;
-  if (regular === null || isString(regular)) return regular;
-  return undefined;
+// 画像の URL が無い応答 (urls や regular が無い、null、文字列でない) は、画像の無い応答として受け、ほかの項目を活かす。
+// ログインしていない取得への応答で画像の URL がどう欠けるかを確認していないので、欠け方を問わない。
+function regularUrl(urls: unknown): string | null {
+  return isObject(urls) && isString(urls.regular) ? urls.regular : null;
 }
 
 // 埋め込みに使う項目を確認し、使う項目だけの値にする。足りない項目や型の違う項目があれば null。
@@ -92,7 +91,6 @@ export function parseIllust(body: unknown): IllustBody | null {
     !isPositiveInt(body.width) ||
     !isPositiveInt(body.height) ||
     !isPositiveInt(body.pageCount) ||
-    regular === undefined ||
     tags === null
   ) {
     return null;
@@ -125,7 +123,7 @@ export function parsePages(body: unknown): PageBody[] | null {
   for (const page of body) {
     if (!isObject(page)) return null;
     const regular = regularUrl(page.urls);
-    if (regular === undefined || !isPositiveInt(page.width) || !isPositiveInt(page.height)) {
+    if (!isPositiveInt(page.width) || !isPositiveInt(page.height)) {
       return null;
     }
     pages.push({ urls: { regular }, width: page.width, height: page.height });
@@ -157,15 +155,16 @@ export function parseSessions(raw: string | undefined): Session[] {
 }
 
 // 1 つのアカウントに取得を寄せないよう、要求ごとに最初に使うアカウントをずらす。
+// 作品情報とページの一覧で数を分ける。1 つの数を両方で進めると、アカウントが 2 つのとき、作品情報はいつも同じアカウントから、ページの一覧はいつももう一方から始まる。
 // isolate ごとの値で、isolate が作り直されると 0 に戻るが、偏りが減れば足りる。
-let rotation = 0;
+const rotations = new Map<string, number>();
 
 // 試す順。アカウントを順に試し、最後にログインせずに試す (null)。
 // 最後の 1 回は、Cookie がすべて切れていても全年齢の作品を出すためにある。
-export function sessionOrder(sessions: Session[]): (Session | null)[] {
+export function sessionOrder(sessions: Session[], kind: string): (Session | null)[] {
   if (sessions.length === 0) return [null];
-  const start = rotation % sessions.length;
-  rotation = (rotation + 1) % sessions.length;
+  const start = (rotations.get(kind) ?? 0) % sessions.length;
+  rotations.set(kind, (start + 1) % sessions.length);
   return [...sessions.slice(start), ...sessions.slice(0, start), null];
 }
 
@@ -206,30 +205,33 @@ function warnSession(session: Session, path: string, reason: string): void {
 // sessions を順に試す。試し直しを含めた全体を AJAX_TIMEOUT_MS で打ち切る。
 // ログインが切れたアカウントへの応答の形 (状態と本文) は確認していないので、失敗はどれも次のアカウントで試し直す。
 // 削除された作品ではアカウントの数だけ余分に呼ぶが、まれなので、切れたアカウントを見分け損なうより安い。
-// incomplete は、ログインしていれば取れたはずの画像の URL が欠けた成功で、これも次のアカウントで試し直す。
-// 最後まで欠けたままか締め切りに達したら、欠けた成功に partial を付けて返す。
+// missing は、ログインしていれば取れたはずの画像の URL が欠けた数で、0 でなければ次のアカウントで試し直す。
+// 最後まで欠けたままか締め切りに達したら、欠けの最も少ない成功に partial を付けて返す。
 async function fetchAjax<T>(
   path: string,
+  kind: string,
   parse: (body: unknown) => T | null,
   sessions: Session[],
-  incomplete: (body: T) => boolean,
+  missing: (body: T) => number,
 ): Promise<FetchResult<T>> {
   const signal = AbortSignal.timeout(AJAX_TIMEOUT_MS);
-  let fallback: T | null = null;
+  let fallback: { body: T; missing: number } | null = null;
   let last: FetchResult<T> = { ok: false, message: "pixiv から取得できない" };
-  for (const session of sessionOrder(sessions)) {
+  for (const session of sessionOrder(sessions, kind)) {
     if (signal.aborted) break;
     const result = await fetchAjaxOnce(path, parse, session, signal);
-    if (result.ok && !incomplete(result.body)) return result;
     if (result.ok) {
+      const count = missing(result.body);
+      if (count === 0) return result;
       if (session !== null) warnSession(session, path, "画像の URL が無い");
-      fallback ??= result.body;
+      if (fallback === null || count < fallback.missing)
+        fallback = { body: result.body, missing: count };
     } else {
       if (session !== null) warnSession(session, path, result.message);
       last = result;
     }
   }
-  return fallback === null ? last : { ok: true, body: fallback, partial: true };
+  return fallback === null ? last : { ok: true, body: fallback.body, partial: true };
 }
 
 // 要求した作品と違う作品の情報を、その作品のものとして使ったりキャッシュしたりしないよう、ID を照合する。
@@ -241,19 +243,26 @@ export function parseIllustFor(id: string): (body: unknown) => IllustBody | null
 }
 
 // 画像の URL が無いか代理取得に使えない形なのは、年齢制限のある作品へのログインしていない取得への応答と見ている (未確認)。
-function illustMissingImage(illust: IllustBody): boolean {
-  return toProxyPath(illust.urls.regular) === null;
+function illustMissingImages(illust: IllustBody): number {
+  return toProxyPath(illust.urls.regular) === null ? 1 : 0;
 }
 
-// 1 ページでも使える URL が無ければ、ページ指定やギャラリーで欠けるので、次のアカウントで試し直す。
-function pagesMissingImages(pages: PageBody[]): boolean {
-  return pages.some((page) => toProxyPath(page.urls.regular) === null);
+// 1 ページでも使える URL が無いか、作品のページ数より一覧が短ければ、ページ指定やギャラリーで欠けるので、次のアカウントで試し直す。
+export function pagesMissingImages(pages: PageBody[], pageCount: number): number {
+  const unusable = pages.filter((page) => toProxyPath(page.urls.regular) === null).length;
+  return unusable + Math.max(0, pageCount - pages.length);
 }
 
 export function fetchIllust(id: string, sessions: Session[]): Promise<FetchResult<IllustBody>> {
-  return fetchAjax(`illust/${id}`, parseIllustFor(id), sessions, illustMissingImage);
+  return fetchAjax(`illust/${id}`, "illust", parseIllustFor(id), sessions, illustMissingImages);
 }
 
-export function fetchPages(id: string, sessions: Session[]): Promise<FetchResult<PageBody[]>> {
-  return fetchAjax(`illust/${id}/pages`, parsePages, sessions, pagesMissingImages);
+export function fetchPages(
+  id: string,
+  pageCount: number,
+  sessions: Session[],
+): Promise<FetchResult<PageBody[]>> {
+  return fetchAjax(`illust/${id}/pages`, "pages", parsePages, sessions, (pages) =>
+    pagesMissingImages(pages, pageCount),
+  );
 }

@@ -33,7 +33,7 @@ bun run deploy                # cf deploy。初回は持ち主の bunx --no-inst
 
 ## Discord の埋め込みの確認
 
-- 埋め込みは、作品情報を取れたときに Component Embed (ギャラリーで 10 枚) と OG タグ (4 枚) の両方を出し、取れなかったときは OG タグだけを出す。Component Embed の JSON は 3000 バイトまでで、`<script>` に置くので `<`、`>`、`&` を `\u` の形にする。
+- 埋め込みは、作品情報を取れたときに Component Embed (ギャラリーは 10 枚まで) と OG タグ (`og:image` は 4 枚まで) の両方を出し、取れなかったときと Component Embed の JSON が上限に収まらないときは OG タグだけを出す。Component Embed の JSON は 3000 バイトまでで、`<script>` に置くので `<`、`>`、`&` を `\u` の形にする。
 - 配置した後の表示は Discord の Embed Debugger (<https://discord.com/developers/embeds>) か実際の投稿で見る。Discord はプレビューを約 30 分キャッシュするので、変えた後は URL に `?v=2` のようなクエリを付ける。
 - 手元では `curl -A 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)'` でクローラ向けの HTML を見る。ブラウザの User-Agent では 302 になる。User-Agent の無い取得は、クローラとして扱われて HTML が返る。
 

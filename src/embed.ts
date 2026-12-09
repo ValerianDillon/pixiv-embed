@@ -116,13 +116,14 @@ function collectImages(
   pages: PageBody[] | null,
   page: number | null,
   limit: number,
-): { images: EmbedImage[]; selectedPage: number | null } {
-  // 使える URL が 1 ページも無い一覧は、取れなかった一覧と同じく表紙だけにする。
-  const usable = pages !== null && pages.some((p) => toProxyPath(p.urls.regular) !== null);
+): { images: EmbedImage[]; selectedPage: number | null; gaps: boolean } {
+  const cover = { url: illust.urls.regular, width: illust.width, height: illust.height };
   const sources: { url: string | null; width: number; height: number }[] =
-    pages !== null && usable
+    pages !== null && pages.length > 0
       ? pages.map((p) => ({ url: p.urls.regular, width: p.width, height: p.height }))
-      : [{ url: illust.urls.regular, width: illust.width, height: illust.height }];
+      : [cover];
+  // 一覧の 1 ページ目の URL が欠けていても、作品情報の表紙 (1 ページ目と同じ画像) で補う。
+  if (toProxyPath(sources[0]?.url ?? null) === null) sources[0] = cover;
   const selectedPage = page !== null && page >= 1 && page <= sources.length ? page : null;
   const selected =
     selectedPage !== null ? sources.slice(selectedPage - 1, selectedPage) : sources.slice(0, limit);
@@ -131,7 +132,8 @@ function collectImages(
     const path = toProxyPath(src.url);
     if (path !== null) images.push({ path, ...masterSize(src.width, src.height) });
   }
-  return { images, selectedPage };
+  // gaps は、選んだページのうち URL の欠けで出せなかったものがあるか。あれば出した画像は先頭から続いていない。
+  return { images, selectedPage, gaps: images.length < selected.length };
 }
 
 // page は 1 始まりのページ番号 (URL の /artworks/:id/:page)。
@@ -140,36 +142,34 @@ export function buildEmbed(
   pages: PageBody[] | null,
   page: number | null,
 ): Embed {
-  const { images, selectedPage: validPage } = collectImages(illust, pages, page, MAX_IMAGES);
-  const { images: gallery } = collectImages(illust, pages, page, MAX_GALLERY_IMAGES);
+  const og = collectImages(illust, pages, page, MAX_IMAGES);
+  const { images } = og;
+  const galleryPick = collectImages(illust, pages, page, MAX_GALLERY_IMAGES);
+  const gallery = galleryPick.images;
 
   return {
     id: illust.illustId,
     title: truncateBytes(illust.illustTitle, TITLE_MAX_BYTES),
-    description: truncateBytes(
-      bodyText(illust, images.length, validPage, true),
-      DESCRIPTION_MAX_BYTES,
-    ),
+    description: truncateBytes(bodyText(illust, og, true), DESCRIPTION_MAX_BYTES),
     url: `${PIXIV_ORIGIN}/artworks/${illust.illustId}`,
     author: { name: illust.userName, url: `${PIXIV_ORIGIN}/users/${illust.userId}` },
     publishedAt: illust.createDate,
     images,
     gallery,
     rating: restrictionLabel(illust),
-    galleryText: truncateBytes(
-      bodyText(illust, gallery.length, validPage, false),
-      COMPONENT_TEXT_MAX_BYTES,
-    ),
+    galleryText: truncateBytes(bodyText(illust, galleryPick, false), COMPONENT_TEXT_MAX_BYTES),
   };
 }
 
-// 補足、作品の説明文、タグの順に並べる。補足の「最初の n 枚を表示」は、出す先 (OG かギャラリーか) の枚数で書く。
+// 補足、作品の説明文、タグの順に並べる。補足の「n 枚を表示」は、出す先 (OG かギャラリーか) の枚数で書き、
+// 欠けたページを飛ばしていなければ「最初の」と添える。
 function bodyText(
   illust: IllustBody,
-  shown: number,
-  selectedPage: number | null,
+  picked: { images: EmbedImage[]; selectedPage: number | null; gaps: boolean },
   withRating: boolean,
 ): string {
+  const shown = picked.images.length;
+  const selectedPage = picked.selectedPage;
   const notes: string[] = [];
   const rating = restrictionLabel(illust);
   if (withRating && rating !== null) notes.push(rating);
@@ -178,7 +178,7 @@ function bodyText(
   if (illust.pageCount > 1) {
     if (selectedPage !== null) notes.push(`全 ${illust.pageCount} 枚中 ${selectedPage} 枚目`);
     else if (illust.pageCount > shown && shown > 0)
-      notes.push(`全 ${illust.pageCount} 枚 (最初の ${shown} 枚を表示)`);
+      notes.push(`全 ${illust.pageCount} 枚 (${picked.gaps ? "" : "最初の "}${shown} 枚を表示)`);
     else notes.push(`全 ${illust.pageCount} 枚`);
   }
   const tags = illust.tags.tags.map((t) => `#${t.tag}`).join(" ");
@@ -263,7 +263,8 @@ export function renderHtml(embed: Embed, origin: string): string {
 }
 
 const MARKDOWN_SYMBOL = /[\\*_~`|[\]()<>#-]/g;
-const URL_IN_TEXT = /https?:\/\/[^\s<>()[\]]+/g;
+// URL の中の対になった括弧 (Wikipedia の …/Example_(disambiguation) など) は URL に含め、対にならない括弧で URL を終える。
+const URL_IN_TEXT = /https?:\/\/(?:[^\s<>()[\]]|\([^\s<>()[\]]*\))+/g;
 
 function escapeSymbols(text: string): string {
   // 行頭の「1. 」は番号付きのリストになるので、点も打ち消す。
@@ -272,7 +273,7 @@ function escapeSymbols(text: string): string {
 
 // Discord の markdown で意味を持つ記号を、バックスラッシュで打ち消す。作品名やタグの記号を書式として解釈させないため。
 // 本文の URL は打ち消さない。バックスラッシュが入ると URL がそこで切れ、リンクにならなくなるため。
-// URL の終わりは空白か括弧までとし、URL の直後の括弧は打ち消す。
+// URL の直後の括弧は打ち消す。
 export function escapeMarkdown(text: string): string {
   let out = "";
   let last = 0;

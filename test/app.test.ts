@@ -301,6 +301,7 @@ describe("画像の代理取得", () => {
 // Workers の caches.default と ExecutionContext を置き換え、waitUntil に渡された保存を待ってから確認する。
 describe("Cache API", () => {
   let store: Map<string, Response>;
+  let putKeys: string[];
   let pending: Promise<unknown>[];
   let matchError = false;
 
@@ -325,6 +326,7 @@ describe("Cache API", () => {
 
   beforeEach(() => {
     store = new Map();
+    putKeys = [];
     pending = [];
     matchError = false;
     Object.defineProperty(globalThis, "caches", {
@@ -337,6 +339,7 @@ describe("Cache API", () => {
           },
           // 保存は遅れて終わる。waitUntil に登録されずに捨てられた保存は、確認の時点で終わっていない。
           put: async (key: string, response: Response) => {
+            putKeys.push(key);
             await new Promise((resolve) => setTimeout(resolve, 5));
             store.set(key, response);
           },
@@ -375,26 +378,62 @@ describe("Cache API", () => {
     expect(res.headers.get("Cache-Control")).toBe("no-store");
     expect(await res.text()).toContain('content="R-18 · 全 2 枚');
     expect([...store.keys()]).toEqual([]);
+    expect(putKeys).toEqual([]);
   });
 
-  test("締め切りまでに画像の URL が取れなければ、取れた作品情報を保存しない", async () => {
-    // 1 つ目のアカウントは画像の URL を返さず、2 つ目は締め切りまで応答しない。どちらが先でも同じ結果になる。
+  test("締め切りまでに画像の URL が取れなければ、取れた作品情報を保存せず、締め切りの後は取らない", async () => {
+    // 1 回目の取得は画像の URL を返さず、2 回目からは締め切りまで応答しない。どのアカウントから始まっても同じになる。
+    let count = 0;
     routes[`${AJAX}/900000003`] = (init) => {
-      if (new Headers(init?.headers).get("Cookie") === "PHPSESSID=slow") {
-        return new Promise((_resolve, reject) => {
-          init?.signal?.addEventListener("abort", () =>
-            reject(new DOMException("", "TimeoutError")),
-          );
-        });
-      }
-      return r18Missing();
+      count += 1;
+      if (count === 1) return r18Missing();
+      return new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new DOMException("", "TimeoutError")));
+      });
     };
     routes[`${AJAX}/900000003/pages`] = () => new Response("", { status: 503 });
-    const res = await getCached("/artworks/900000003", { PIXIV_COOKIES: "fast,slow" });
+    const log = captureWarn();
+    let res: Response;
+    try {
+      res = await getCached("/artworks/900000003", { PIXIV_COOKIES: "a,b" });
+    } finally {
+      log.restore();
+    }
+    const illustCalls = calls.filter((c) => c.url === `${AJAX}/900000003`);
+    expect(illustCalls).toHaveLength(2);
+    expect(illustCalls[0]?.init?.signal).toBe(illustCalls[1]?.init?.signal);
     expect(res.headers.get("Cache-Control")).toBe("no-store");
     expect(await res.text()).toContain('content="R-18');
-    expect(store.has("https://ajax-cache.pixiv-embed.internal/illust/900000003")).toBe(false);
+    expect(putKeys).not.toContain("https://ajax-cache.pixiv-embed.internal/illust/900000003");
   }, 10_000);
+
+  test("作品のページ数より短いページの一覧は、取り直しても揃わなければ保存しない", async () => {
+    routes[`${AJAX}/900000003/pages`] = () =>
+      json({ ...tallPages, body: tallPages.body.slice(0, 1) });
+    const log = captureWarn();
+    let res: Response;
+    try {
+      res = await getCached("/artworks/900000003/2", { PIXIV_COOKIES: "a" });
+    } finally {
+      log.restore();
+    }
+    expect(calls.filter((c) => c.url === `${AJAX}/900000003/pages`)).toHaveLength(2);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(putKeys).toEqual(["https://ajax-cache.pixiv-embed.internal/illust/900000003"]);
+  });
+
+  test("保存したページの一覧が今の作品のページ数に足りなければ、HTML をキャッシュさせない", async () => {
+    const [first] = tallPages.body;
+    store.set(
+      "https://ajax-cache.pixiv-embed.internal/illust/900000003/pages",
+      new Response(
+        JSON.stringify([{ urls: first?.urls, width: first?.width, height: first?.height }]),
+      ),
+    );
+    const res = await getCached("/artworks/900000003");
+    expect(urls()).toEqual([`${AJAX}/900000003`]);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+  });
 
   test("取得に失敗した作品情報は保存しない", async () => {
     await getCached("/artworks/404");
@@ -505,6 +544,45 @@ describe("pixiv のアカウントの Cookie", () => {
     );
   });
 
+  test("作品情報とページの一覧は、それぞれ要求ごとに始まりのアカウントをずらす", async () => {
+    const env = { PIXIV_COOKIES: "session1,session2" };
+    await get("/artworks/900000003", DISCORD_UA, env);
+    await get("/artworks/900000003", DISCORD_UA, env);
+    expect(urls()).toEqual([
+      `${AJAX}/900000003`,
+      `${AJAX}/900000003/pages`,
+      `${AJAX}/900000003`,
+      `${AJAX}/900000003/pages`,
+    ]);
+    const both = new Set(["PHPSESSID=session1", "PHPSESSID=session2"]);
+    expect(new Set([cookieOf(0), cookieOf(2)])).toEqual(both);
+    expect(new Set([cookieOf(1), cookieOf(3)])).toEqual(both);
+  });
+
+  test("どのアカウントでも揃わなければ、欠けの最も少ない応答を使う", async () => {
+    routes[`${AJAX}/900000003`] = r18;
+    // session2 だけが 2 ページ目の URL を返す。1 ページ目はどの応答にも無く、表紙で補う。
+    routes[`${AJAX}/900000003/pages`] = (init) => {
+      const better = new Headers(init?.headers).get("Cookie") === "PHPSESSID=session2";
+      const body = tallPages.body.map((p, i) =>
+        better && i === 1 ? p : { ...p, urls: { regular: null } },
+      );
+      return json({ ...tallPages, body });
+    };
+    const log = captureWarn();
+    let html: string;
+    try {
+      html = await (
+        await get("/artworks/900000003", DISCORD_UA, { PIXIV_COOKIES: "session1,session2" })
+      ).text();
+    } finally {
+      log.restore();
+    }
+    expect(html.match(/property="og:image"/g)).toHaveLength(2);
+    expect(html).toContain("900000003_p0_master1200");
+    expect(html).toContain("900000003_p1_master1200");
+  });
+
   test("403 のアカウントは飛ばして次のアカウントで取り、最後はログインせずに取る", async () => {
     routes[`${AJAX}/900000001`] = () => json({ error: true, message: "x", body: [] }, 403);
     const log = captureWarn();
@@ -602,11 +680,36 @@ describe("pixiv のアカウントの Cookie", () => {
     ]);
   });
 
+  test.each([
+    ["200 のエラー", () => json({ error: true, message: "PHPSESSID=session1", body: [] })],
+    [
+      "取得の例外",
+      () => {
+        throw new TypeError("PHPSESSID=session1");
+      },
+    ],
+    ["JSON でない本文", () => new Response("PHPSESSID=session1")],
+  ])("%s でも、ログには固定の文言だけを出す", async (_name, route) => {
+    routes[`${AJAX}/900000001`] = route;
+    const log = captureWarn();
+    try {
+      await get("/artworks/900000001", DISCORD_UA, { PIXIV_COOKIES: "session1" });
+    } finally {
+      log.restore();
+    }
+    expect(log.lines()).toHaveLength(1);
+    expect(log.lines()[0]).toMatch(
+      /^pixiv のアカウント 1 で illust\/900000001 を取れない: (pixiv がエラーを返した|pixiv に接続できない|pixiv の応答が JSON でない)$/,
+    );
+  });
+
   test("リダイレクトには従わず、次のアカウントで取る", async () => {
-    let first = true;
-    routes[`${AJAX}/900000001`] = () => {
-      if (!first) return json(ugoiraIllust);
-      first = false;
+    // 最初に使った Cookie にはリダイレクトを返し、別の Cookie のときだけ作品情報を返す。
+    let firstCookie: string | null | undefined;
+    routes[`${AJAX}/900000001`] = (init) => {
+      const cookie = new Headers(init?.headers).get("Cookie");
+      if (firstCookie === undefined) firstCookie = cookie;
+      if (cookie !== firstCookie) return json(ugoiraIllust);
       return new Response(null, { status: 302, headers: { Location: "https://evil.example/" } });
     };
     const log = captureWarn();

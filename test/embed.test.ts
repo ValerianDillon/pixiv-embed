@@ -105,8 +105,6 @@ describe("parseIllust と parsePages", () => {
     ["xRestrict がない", { ...tallIllust.body, xRestrict: undefined }],
     ["xRestrict が文字列", { ...tallIllust.body, xRestrict: "0" }],
     ["restrict がない", { ...tallIllust.body, restrict: undefined }],
-    ["urls がない", { ...tallIllust.body, urls: undefined }],
-    ["urls.regular が数値", { ...tallIllust.body, urls: { regular: 1 } }],
     ["tags がない", { ...tallIllust.body, tags: undefined }],
     ["pageCount が 0", { ...tallIllust.body, pageCount: 0 }],
     ["width が負", { ...tallIllust.body, width: -1 }],
@@ -115,8 +113,23 @@ describe("parseIllust と parsePages", () => {
     expect(parseIllust(body)).toBeNull();
   });
 
-  test("urls.regular が null の作品は受け付ける (画像だけ出さない)", () => {
-    expect(parseIllust({ ...tallIllust.body, urls: { regular: null } })?.urls.regular).toBeNull();
+  test.each([
+    ["null", { regular: null }],
+    ["urls がない", undefined],
+    ["regular がない", {}],
+    ["regular が数値", { regular: 1 }],
+  ])("画像の URL が無い作品も受け付け、ほかの項目を残す: %s", (_name, urls) => {
+    const illust = parseIllust({ ...tallIllust.body, urls });
+    expect(illust?.urls.regular).toBeNull();
+    expect(illust?.illustTitle).toBe("縦に長い 2 枚の見本");
+  });
+
+  test("ページの一覧で URL の無いページも受け付け、ほかのページを残す", () => {
+    const body = [{ ...tallPagesJson.body[0], urls: {} }, tallPagesJson.body[1]];
+    expect(parsePages(body)?.map((p) => p.urls.regular)).toEqual([
+      null,
+      "https://i.pximg.net/img-master/img/2026/12/08/02/13/07/900000003_p1_master1200.jpg",
+    ]);
   });
 
   test("形の違うタグは捨て、説明文がなければ空にする", () => {
@@ -218,6 +231,27 @@ describe("buildEmbed", () => {
       { path: `${MANY_DIR}/900000002_p0_master1200.jpg`, width: 1200, height: 853 },
     ]);
     expect(embed.gallery).toEqual(embed.images);
+  });
+
+  test("一覧の 1 ページ目の URL が欠けていれば表紙で補い、欠けたページを飛ばしたら「最初の」と書かない", () => {
+    const holes = manyPages.map((p, i) =>
+      i === 0 || i === 2 ? { ...p, urls: { regular: null } } : p,
+    );
+    const embed = buildEmbed(many, holes, null);
+    expect(embed.images.map((i) => i.path)).toEqual([
+      `${MANY_DIR}/900000002_p0_master1200.jpg`,
+      `${MANY_DIR}/900000002_p1_master1200.jpg`,
+      `${MANY_DIR}/900000002_p3_master1200.jpg`,
+    ]);
+    expect(embed.images[0]).toEqual({
+      path: `${MANY_DIR}/900000002_p0_master1200.jpg`,
+      width: 1200,
+      height: 853,
+    });
+    expect(embed.description).toStartWith("全 14 枚 (3 枚を表示)");
+    expect(buildEmbed(many, holes, 1).images.map((i) => i.path)).toEqual([
+      `${MANY_DIR}/900000002_p0_master1200.jpg`,
+    ]);
   });
 
   test("ページの一覧が取れなかったら 1 枚目だけを出し、ページ指定は効かせない", () => {
@@ -368,9 +402,14 @@ describe("Component Embed", () => {
     ]);
   });
 
-  test("画像の無い作品はギャラリーを置かない", () => {
+  test("画像の無い作品はギャラリーを置かず、本文だけを出す", () => {
     const embed = buildEmbed({ ...ugoira, urls: { regular: null } }, null, null);
-    expect(componentOf(renderHtml(embed, ORIGIN)).component.components).toHaveLength(1);
+    const { components } = componentOf(renderHtml(embed, ORIGIN)).component;
+    expect(components).toHaveLength(1);
+    expect(components[0]?.type).toBe(10);
+    expect(components[0]?.content).toStartWith(
+      "## [跳ねる見本](https://www.pixiv.net/artworks/900000001)",
+    );
   });
 
   test("<script> を閉じうる文字を、HTML に出した JSON の中に生で置かない", () => {
@@ -382,9 +421,9 @@ describe("Component Embed", () => {
     const html = renderHtml(embed, ORIGIN);
     expect(html.match(/<\/script>/g)).toHaveLength(1);
     expect(rawPayloadOf(html)).not.toMatch(/[<>&\u2028\u2029]/);
-    expect(componentOf(html).component.components[0]?.content).toStartWith(
-      "## [\\</script\\>\\<b\\>&]",
-    );
+    const content = componentOf(html).component.components[0]?.content ?? "";
+    expect(content).toStartWith("## [\\</script\\>\\<b\\>&]");
+    expect(content).toContain("a\u2028b");
   });
 
   test("JSON が 3000 バイトを超えるときは本文を短くして収め、年齢区分は作者の行に残す", () => {
@@ -400,7 +439,9 @@ describe("Component Embed", () => {
       "[Sample\\-B](https://www.pixiv.net/users/900000102) · R\\-18",
     );
     expect(content).toEndWith("…");
-    expect(content.length).toBeLessThan(escapeMarkdown(embed.galleryText).length);
+    // 本文は 1000 バイトの「<」(JSON では 1 文字 8 バイト) なので、そのままでは 3000 バイトに収まらない。
+    expect(content).toContain("全 14 枚 \\(最初の 10 枚を表示\\)\n\n\\<\\<");
+    expect(content.match(/\\</g)?.length ?? 0).toBeLessThan(200);
     expect(componentOf(html).component.components[1]?.items).toHaveLength(10);
   });
 
@@ -434,6 +475,12 @@ describe("escapeMarkdown と escapeLinkLabel", () => {
     );
     expect(escapeMarkdown("1. お知らせ\n 2. 次\n3 番目. ではない")).toBe(
       "1\\. お知らせ\n 2\\. 次\n3 番目. ではない",
+    );
+  });
+
+  test("URL の中の対になった括弧は URL に残す", () => {
+    expect(escapeMarkdown("(参考 https://en.wikipedia.org/wiki/Example_(disambiguation))")).toBe(
+      "\\(参考 https://en.wikipedia.org/wiki/Example_(disambiguation)\\)",
     );
   });
 
