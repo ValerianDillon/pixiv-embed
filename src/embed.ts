@@ -109,7 +109,7 @@ function restrictionLabel(illust: IllustBody): string | null {
 }
 
 // pages は複数ページの作品の /pages の応答で、1 枚の作品か取得に失敗したときは null。
-// 範囲外の page や、pages がなくて選べない page は、指定がないものとして扱う。
+// 作品のページ数を超える page や、使える pages がなくて選べない page は、指定がないものとして扱う。
 // 許可しない形の URL のページは飛ばすので、返す枚数が limit より少ないことがある。
 function collectImages(
   illust: IllustBody,
@@ -121,14 +121,15 @@ function collectImages(
   // 保存した一覧が古く、今の作品のページ数より長いことがあるので、ページ数で切る。
   const listed = (pages ?? []).slice(0, illust.pageCount);
   // 使える URL が 1 ページも無い一覧は、取れなかった一覧と同じく表紙だけにし、ページ指定も効かせない。
-  const sources: { url: string | null; width: number; height: number }[] = listed.some(
-    (p) => toProxyPath(p.urls.regular) !== null,
-  )
+  const usable = listed.some((p) => toProxyPath(p.urls.regular) !== null);
+  const sources: { url: string | null; width: number; height: number }[] = usable
     ? listed.map((p) => ({ url: p.urls.regular, width: p.width, height: p.height }))
     : [cover];
   // 一覧の 1 ページ目の URL が欠けていても、作品情報の表紙 (1 ページ目と同じ画像) で補う。
   if (toProxyPath(sources[0]?.url ?? null) === null) sources[0] = cover;
-  const selectedPage = page !== null && page >= 1 && page <= sources.length ? page : null;
+  // 使える一覧があれば、一覧が作品のページ数より短くてもページ数までの番号を受け、一覧に無いページは画像なしにする。
+  const lastPage = usable ? illust.pageCount : sources.length;
+  const selectedPage = page !== null && page >= 1 && page <= lastPage ? page : null;
   const selected =
     selectedPage !== null ? sources.slice(selectedPage - 1, selectedPage) : sources.slice(0, limit);
   const images: EmbedImage[] = [];

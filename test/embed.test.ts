@@ -220,6 +220,12 @@ describe("buildEmbed", () => {
     expect(embed.description).toStartWith("全 14 枚中 5 枚目 (画像を取得できなかった)\n\n");
   });
 
+  test("一覧が作品のページ数より短ければ、一覧に無いページの指定は画像を取得できなかったと書く", () => {
+    const embed = buildEmbed(many, manyPages.slice(0, 4), 5);
+    expect(embed.images).toEqual([]);
+    expect(embed.description).toStartWith("全 14 枚中 5 枚目 (画像を取得できなかった)\n\n");
+  });
+
   test("ページ番号を指定するとその 1 枚だけを出す", () => {
     const embed = buildEmbed(many, manyPages, 5);
     expect(embed.images).toEqual([
