@@ -213,6 +213,13 @@ describe("buildEmbed", () => {
     expect(embed.description).not.toContain("枚目");
   });
 
+  test("指定したページの画像が欠けていれば、そのことを説明に書く", () => {
+    const holes = manyPages.map((p, i) => (i === 4 ? { ...p, urls: { regular: null } } : p));
+    const embed = buildEmbed(many, holes, 5);
+    expect(embed.images).toEqual([]);
+    expect(embed.description).toStartWith("全 14 枚中 5 枚目 (画像を取得できなかった)\n\n");
+  });
+
   test("ページ番号を指定するとその 1 枚だけを出す", () => {
     const embed = buildEmbed(many, manyPages, 5);
     expect(embed.images).toEqual([

@@ -180,7 +180,10 @@ function bodyText(
   if (illust.illustType === 2) notes.push("うごイラ (1 枚目の静止画)");
   if (illust.aiType === 2) notes.push("AI 生成作品");
   if (illust.pageCount > 1) {
-    if (selectedPage !== null) notes.push(`全 ${illust.pageCount} 枚中 ${selectedPage} 枚目`);
+    if (selectedPage !== null)
+      notes.push(
+        `全 ${illust.pageCount} 枚中 ${selectedPage} 枚目${shown === 0 ? " (画像を取得できなかった)" : ""}`,
+      );
     else if (illust.pageCount > shown && shown > 0)
       notes.push(`全 ${illust.pageCount} 枚 (${picked.gaps ? "" : "最初の "}${shown} 枚を表示)`);
     else notes.push(`全 ${illust.pageCount} 枚`);
