@@ -147,7 +147,8 @@ async function fetchAjax<T>(
     console.warn(`pixiv の ${path} を取れない: 接続できない (${name})`);
     return { ok: false, message: "pixiv に接続できない" };
   }
-  const detail = `HTTP ${res.status}、Content-Type: ${headerForLog(res, "Content-Type")}、cf-mitigated: ${headerForLog(res, "cf-mitigated")}`;
+  // cf-mitigated と cf-error-type は、Cloudflare が自分で応答を作ったときに付ける。pixiv が返した応答には無い。
+  const detail = `HTTP ${res.status}、Content-Type: ${headerForLog(res, "Content-Type")}、cf-mitigated: ${headerForLog(res, "cf-mitigated")}、cf-error-type: ${headerForLog(res, "cf-error-type")}`;
   let text: string;
   try {
     text = await res.text();
@@ -169,7 +170,9 @@ async function fetchAjax<T>(
   if (!res.ok || json.error !== false) {
     // pixiv の前段の Cloudflare は、拒否を JSON で返すとき数値の error_code を付ける。pixiv 自身のエラーには無い。
     const code = isNumber(json.error_code) ? `、error_code: ${json.error_code}` : "";
-    console.warn(`pixiv の ${path} を取れない: エラーの応答 (${detail}${code})`);
+    // pixiv 自身の応答は error を真偽値で持つ。持たなければ、pixiv の前段など別のところが作った応答である。
+    const shape = typeof json.error === "boolean" ? "pixiv の形" : "pixiv の形でない";
+    console.warn(`pixiv の ${path} を取れない: エラーの応答 (${detail}、${shape}${code})`);
     return { ok: false, message: `HTTP ${res.status}` };
   }
   const body = parse(json.body);

@@ -450,22 +450,39 @@ describe("取得の失敗のログ", () => {
         headers: { "Content-Type": "text/html; charset=UTF-8", "cf-mitigated": "challenge" },
       });
     expect(await warnings("/artworks/900000003")).toEqual([
-      "pixiv の illust/900000003 を取れない: 応答が JSON でない (HTTP 403、Content-Type: text/html; charset=UTF-8、cf-mitigated: challenge)",
+      "pixiv の illust/900000003 を取れない: 応答が JSON でない (HTTP 403、Content-Type: text/html; charset=UTF-8、cf-mitigated: challenge、cf-error-type: なし)",
     ]);
   });
 
   test("pixiv のエラーの本文はログに出さず、状態だけを出す", async () => {
     const lines = await warnings("/artworks/404");
     expect(lines).toEqual([
-      "pixiv の illust/404 を取れない: エラーの応答 (HTTP 404、Content-Type: application/json、cf-mitigated: なし)",
+      "pixiv の illust/404 を取れない: エラーの応答 (HTTP 404、Content-Type: application/json、cf-mitigated: なし、cf-error-type: なし、pixiv の形)",
     ]);
   });
 
   test("Cloudflare が JSON で返した拒否は error_code をログに出す", async () => {
     routes[`${AJAX}/900000003`] = () =>
-      json({ error_code: 1010, error_name: "browser_signature_banned", title: "x" }, 403);
+      new Response(JSON.stringify({ error_code: 1010, error_name: "browser_signature_banned" }), {
+        status: 403,
+        headers: { "Content-Type": "application/json; charset=utf-8", "cf-error-type": "1010" },
+      });
     expect(await warnings("/artworks/900000003")).toEqual([
-      "pixiv の illust/900000003 を取れない: エラーの応答 (HTTP 403、Content-Type: application/json、cf-mitigated: なし、error_code: 1010)",
+      "pixiv の illust/900000003 を取れない: エラーの応答 (HTTP 403、Content-Type: application/json; charset=utf-8、cf-mitigated: なし、cf-error-type: 1010、pixiv の形でない、error_code: 1010)",
+    ]);
+  });
+
+  test("pixiv の形でない JSON の 404 は、作品が無いときと別の警告になる", async () => {
+    routes[`${AJAX}/900000003`] = () => json({ message: "Access denied" }, 404);
+    expect(await warnings("/artworks/900000003")).toEqual([
+      "pixiv の illust/900000003 を取れない: エラーの応答 (HTTP 404、Content-Type: application/json、cf-mitigated: なし、cf-error-type: なし、pixiv の形でない)",
+    ]);
+  });
+
+  test("200 でも error が true ならエラーの応答として記録する", async () => {
+    routes[`${AJAX}/900000003`] = () => json({ error: true, message: "x", body: [] });
+    expect(await warnings("/artworks/900000003")).toEqual([
+      "pixiv の illust/900000003 を取れない: エラーの応答 (HTTP 200、Content-Type: application/json、cf-mitigated: なし、cf-error-type: なし、pixiv の形)",
     ]);
   });
 
@@ -480,15 +497,15 @@ describe("取得の失敗のログ", () => {
         { headers: { "Content-Type": "application/json" } },
       );
     expect(await warnings("/artworks/900000003")).toEqual([
-      "pixiv の illust/900000003 を取れない: 応答の本文を読めない (HTTP 200、Content-Type: application/json、cf-mitigated: なし)",
+      "pixiv の illust/900000003 を取れない: 応答の本文を読めない (HTTP 200、Content-Type: application/json、cf-mitigated: なし、cf-error-type: なし)",
     ]);
     routes[`${AJAX}/900000003`] = () => json(null);
     expect(await warnings("/artworks/900000003")).toEqual([
-      "pixiv の illust/900000003 を取れない: 応答の形が違う (HTTP 200、Content-Type: application/json、cf-mitigated: なし)",
+      "pixiv の illust/900000003 を取れない: 応答の形が違う (HTTP 200、Content-Type: application/json、cf-mitigated: なし、cf-error-type: なし)",
     ]);
     routes[`${AJAX}/900000003`] = () => json({ error: false });
     expect(await warnings("/artworks/900000003")).toEqual([
-      "pixiv の illust/900000003 を取れない: 作品情報の形が違う (HTTP 200、Content-Type: application/json、cf-mitigated: なし)",
+      "pixiv の illust/900000003 を取れない: 作品情報の形が違う (HTTP 200、Content-Type: application/json、cf-mitigated: なし、cf-error-type: なし)",
     ]);
   });
 
@@ -509,7 +526,7 @@ describe("取得の失敗のログ", () => {
       });
     // 「text/htmlscript」の 15 文字と a の 45 文字で 60 文字になる。
     expect(await warnings("/artworks/900000003")).toEqual([
-      `pixiv の illust/900000003 を取れない: 応答が JSON でない (HTTP 403、Content-Type: text/htmlscript${"a".repeat(45)}、cf-mitigated: なし)`,
+      `pixiv の illust/900000003 を取れない: 応答が JSON でない (HTTP 403、Content-Type: text/htmlscript${"a".repeat(45)}、cf-mitigated: なし、cf-error-type: なし)`,
     ]);
   });
 });
