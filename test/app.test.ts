@@ -11,7 +11,7 @@ import tallPages from "./fixtures/pages-900000003.json";
 const DISCORD_UA = "Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)";
 const BROWSER_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36";
-const IMG_PATH = "img-master/img/2026/01/03/12/00/03/900000003_p0_master1200.jpg";
+const IMG_PATH = "img-master/img/2026/01/03/14/56/18/900000003_p0_master1200.jpg";
 const AJAX = "https://www.pixiv.net/ajax/illust";
 const JPEG = new Uint8Array([0xff, 0xd8, 0xff]);
 
@@ -243,10 +243,10 @@ describe("画像の代理取得", () => {
 
   test("許さない path は 404 で、pixiv を呼ばない", async () => {
     for (const path of [
-      "/img/img-original/img/2026/01/03/12/00/03/900000003_p0.jpg",
-      "/img/c/540x540_70/img-master/img/2026/01/03/12/00/03/900000003_p0_master1200.jpg",
+      "/img/img-original/img/2026/01/03/14/56/18/900000003_p0.jpg",
+      "/img/c/540x540_70/img-master/img/2026/01/03/14/56/18/900000003_p0_master1200.jpg",
       "/img/https://evil.example/x.jpg",
-      "/img/img-master/img/2026/01/03/12/00/03/..%2F900000003_p0_master1200.jpg",
+      "/img/img-master/img/2026/01/03/14/56/18/..%2F900000003_p0_master1200.jpg",
       "/img/",
     ]) {
       expect((await get(path)).status).toBe(404);
