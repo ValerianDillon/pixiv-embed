@@ -17,6 +17,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+      # typecheck の中の cf workers types が、CI から利用状況を Cloudflare に送らないようにする。
+      CF_SEND_TELEMETRY: "false"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -56,16 +56,21 @@ Discord のクローラなど、リンクのプレビューを作る取得には
 
 ## 開発
 
-ツールのバージョンは `mise.toml` が決める (bun と、wrangler を動かす node)。
+ツールのバージョンは `mise.toml` が決める (bun と、Cloudflare の CLI の `cf` を動かす node)。
+`cf` は Bun に対応しないが、`bun run` から呼んでも `cf` 自身が node で動く。
 
 ```bash
 mise install
 bun install
 mise run check   # format の確認、型検査、lint、テストの全部 (CI と同じ)
-bun run dev      # wrangler dev で http://localhost:8787 に起動する
+bun run dev      # cf dev で http://localhost:8787 に起動する
 ```
 
-`bun run typecheck` は、`wrangler.jsonc` から Workers の型 (`worker-configuration.d.ts`) を作り直してから型を検査する。
+Worker の設定は `cloudflare.config.ts` にある。
+Vite を使わない Worker なので、`cf` はビルドを wrangler に任せる。
+そのため wrangler は開発用の依存に残している (`cf` 1.0 は wrangler 4.163.0 以上を求める)。
+
+`bun run typecheck` は、`cloudflare.config.ts` から Workers の型 (`.cloudflare/types/index.d.ts`) を `cf workers types` で作り直してから型を検査する。
 型を使う lint はこのファイルを読むので、`mise run check` は型検査を lint より先に実行する。
 
 テストは pixiv への取得を偽の応答に置き換えて動かし、pixiv を呼ばない。
@@ -82,10 +87,12 @@ curl -A 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)' "htt
 
 ## 配置
 
-`wrangler.jsonc` は workers.dev のサブドメインだけで動かす設定である (独自ドメインは決めていない)。
+`cloudflare.config.ts` は workers.dev のサブドメインだけで動かす設定である (独自ドメインは決めていない)。
+`cf` は wrangler のログインを使わないので、初めて配置する前に `cf` でログインする。
 
 ```bash
-bunx wrangler login    # ブラウザで Cloudflare のアカウントにログインする
+bunx cf auth login     # ブラウザで Cloudflare のアカウントを承認する (ブラウザを開けない環境では --no-browser)
+bunx cf auth whoami    # ログインしたアカウントを確認する
 bun run deploy
 ```
 
