@@ -52,6 +52,22 @@ describe("fetchAgeRestricted", () => {
     ]);
   });
 
+  test("nsfw は真偽値の true だけを年齢制限ありとする", async () => {
+    const { rest } = restOf({
+      "/channels/c1": { type: 0, nsfw: "true" },
+      "/channels/c2": { type: 0, nsfw: 1 },
+    });
+    expect(await fetchAgeRestricted(rest, "c1")).toBe(false);
+    expect(await fetchAgeRestricted(rest, "c2")).toBe(false);
+  });
+
+  test("締め切りまでに読めなければ、待ちを打ち切って年齢制限が無いものとして扱う", async () => {
+    const rest: Pick<REST, "get"> = { get: () => new Promise(() => {}) };
+    const started = performance.now();
+    expect(await fetchAgeRestricted(rest, "c1", 20)).toBe(false);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
   test("チャンネルを読めないときは年齢制限が無いものとして扱う", async () => {
     const { rest } = restOf({ "/channels/t1": { type: 11, parent_id: "gone" } });
     expect(await fetchAgeRestricted(rest, "missing")).toBe(false);

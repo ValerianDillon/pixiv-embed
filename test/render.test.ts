@@ -190,6 +190,18 @@ describe("selectImages", () => {
     });
   });
 
+  test("別の作品の画像の URL が混ざったページは、画像なしで欠けとして扱う", () => {
+    const foreign = manyPages.map((p, i) =>
+      i === 1
+        ? { ...p, urls: { regular: `https://i.pximg.net/${MANY_DIR}/900000009_p1_master1200.jpg` } }
+        : p,
+    );
+    const { paths, gaps } = selectImages(many, foreign, null);
+    expect(gaps).toBe(true);
+    expect(paths.some((path) => path.includes("900000009"))).toBe(false);
+    expect(paths).toHaveLength(9);
+  });
+
   test("使える URL が 1 ページも無い一覧は、取れなかった一覧と同じく表紙だけを選び、ページ指定も効かせない", () => {
     const empty = manyPages.map((p) => ({ ...p, urls: { regular: null } }));
     const cover = [`${MANY_DIR}/900000002_p0_master1200.jpg`];

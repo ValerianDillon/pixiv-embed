@@ -31,10 +31,15 @@ describe("isAllowedPximgPath", () => {
 
 describe("toPximgPath", () => {
   test("i.pximg.net の許す URL を path に変え、ほかの host と null は null にする", () => {
-    expect(toPximgPath(`https://i.pximg.net/${IMG_PATH}`)).toBe(IMG_PATH);
-    expect(toPximgPath(`https://evil.example/${IMG_PATH}`)).toBeNull();
-    expect(toPximgPath(`https://i.pximg.net.evil.example/${IMG_PATH}`)).toBeNull();
-    expect(toPximgPath(null)).toBeNull();
+    expect(toPximgPath(`https://i.pximg.net/${IMG_PATH}`, "900000003")).toBe(IMG_PATH);
+    expect(toPximgPath(`https://evil.example/${IMG_PATH}`, "900000003")).toBeNull();
+    expect(toPximgPath(`https://i.pximg.net.evil.example/${IMG_PATH}`, "900000003")).toBeNull();
+    expect(toPximgPath(null, "900000003")).toBeNull();
+  });
+
+  test("ファイル名の作品 ID が返信する作品と違う URL は許さない", () => {
+    expect(toPximgPath(`https://i.pximg.net/${IMG_PATH}`, "900000004")).toBeNull();
+    expect(toPximgPath(`https://i.pximg.net/${IMG_PATH}`, "90000000")).toBeNull();
   });
 });
 

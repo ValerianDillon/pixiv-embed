@@ -70,10 +70,15 @@ function hiddenRanges(content: string): [number, number][] {
   return ranges;
 }
 
+// URL_PATTERN が拾わない URL (ドメインが ASCII でない https://例え.jp/ など) を見つけるための、URL の始まり。
+const URL_START = /https?:\/\//g;
+
 export function extractLinks(content: string): ExtractedLinks {
   const hidden = hiddenRanges(content);
   const artworks: ArtworkRef[] = [];
-  let hasOtherLinks = false;
+  // URL_PATTERN が拾わない URL にも Discord は埋め込みを付けうるので、ほかのリンクとして数える。
+  const matched = new Set([...content.matchAll(URL_PATTERN)].map((m) => m.index));
+  let hasOtherLinks = [...content.matchAll(URL_START)].some((m) => !matched.has(m.index));
   for (const match of content.matchAll(URL_PATTERN)) {
     const start = match.index;
     // 隠した URL も「ほかのリンク」に数える。||URL|| にも Discord はぼかした埋め込みを付けるので、元の埋め込みを消すと巻き込むため。

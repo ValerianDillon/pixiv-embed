@@ -20,10 +20,14 @@ export function isAllowedPximgPath(path: string): boolean {
 }
 
 // pixiv の ajax が返した画像の URL を、取得してよい path に変える。許さない URL は null。
-export function toPximgPath(url: string | null): string | null {
+// ファイル名の作品 ID が illustId と違う URL も許さない。年齢区分は返信する作品のものを使うので、
+// 別の作品の画像が混ざると、その作品の年齢区分を確認せずに出すことになるため。
+export function toPximgPath(url: string | null, illustId: string): string | null {
   if (url === null || !url.startsWith(`${PXIMG_ORIGIN}/`)) return null;
   const path = url.slice(PXIMG_ORIGIN.length + 1);
-  return isAllowedPximgPath(path) ? path : null;
+  if (!isAllowedPximgPath(path)) return null;
+  const fileName = path.slice(path.lastIndexOf("/") + 1);
+  return fileName.slice(0, fileName.indexOf("_")) === illustId ? path : null;
 }
 
 export interface FetchedImage {

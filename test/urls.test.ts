@@ -34,6 +34,13 @@ describe("extractLinks", () => {
     }
   });
 
+  test("ドメインが ASCII でない URL も、ほかのリンクとして数える", () => {
+    expect(extractLinks("https://www.pixiv.net/artworks/1 https://例え.jp/記事")).toEqual({
+      artworks: [{ id: "1", page: null }],
+      hasOtherLinks: true,
+    });
+  });
+
   test("同じ作品の別のページの URL は応えず、ほかのリンクとして数える", () => {
     expect(
       extractLinks("https://www.pixiv.net/artworks/9/1 https://www.pixiv.net/artworks/9/2"),

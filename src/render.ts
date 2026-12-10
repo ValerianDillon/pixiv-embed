@@ -119,12 +119,12 @@ export function selectImages(
   // 保存した一覧が古く、今の作品のページ数より長いことがあるので、ページ数で切る。
   const listed = (pages ?? []).slice(0, illust.pageCount);
   // 使える URL が 1 ページも無い一覧は、取れなかった一覧と同じく表紙だけにし、ページ指定も効かせない。
-  const usable = listed.some((p) => toPximgPath(p.urls.regular) !== null);
+  const usable = listed.some((p) => toPximgPath(p.urls.regular, illust.illustId) !== null);
   const sources: { url: string | null }[] = usable
     ? listed.map((p) => ({ url: p.urls.regular }))
     : [cover];
   // 一覧の 1 ページ目の URL が欠けていても、作品情報の表紙 (1 ページ目と同じ画像) で補う。
-  if (toPximgPath(sources[0]?.url ?? null) === null) sources[0] = cover;
+  if (toPximgPath(sources[0]?.url ?? null, illust.illustId) === null) sources[0] = cover;
   // 使える一覧があれば、一覧が作品のページ数より短くてもページ数までの番号を受け、一覧に無いページは画像なしにする。
   const lastPage = usable ? illust.pageCount : sources.length;
   const selectedPage = page !== null && page >= 1 && page <= lastPage ? page : null;
@@ -133,7 +133,7 @@ export function selectImages(
     selectedPage !== null ? [sources[selectedPage - 1] ?? { url: null }] : sources.slice(0, limit);
   const paths: string[] = [];
   for (const src of selected) {
-    const path = toPximgPath(src.url);
+    const path = toPximgPath(src.url, illust.illustId);
     if (path !== null) paths.push(path);
   }
   return { paths, selectedPage, gaps: paths.length < selected.length };

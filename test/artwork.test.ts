@@ -36,7 +36,7 @@ describe("作品情報の保存", () => {
     const loader = createArtworkLoader([], fetchers, () => now);
     expect(await loader.load("900000003")).toEqual({ illust: tall, pages: tallPages });
     now = 10 * 60 * 1000 - 1;
-    await loader.load("900000003");
+    expect(await loader.load("900000003")).toEqual({ illust: tall, pages: tallPages });
     expect(count).toEqual({ illust: 1, pages: 1 });
     now = 10 * 60 * 1000;
     await loader.load("900000003");
@@ -127,6 +127,9 @@ describe("作品情報の保存", () => {
     await loader.load("900000003");
     illust = { ...tall, xRestrict: 1 };
     pages = gotPages;
-    expect((await loader.load("900000003"))?.illust.xRestrict).toBe(1);
+    expect(await loader.load("900000003")).toEqual({
+      illust: { ...tall, xRestrict: 1 },
+      pages: tallPages,
+    });
   });
 });

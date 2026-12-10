@@ -41,23 +41,39 @@ const THREAD_TYPES: ReadonlySet<unknown> = new Set([
   ChannelType.AnnouncementThread,
 ]);
 
+// 年齢制限の読み取り (スレッドでは親のチャンネルを含めて) の締め切り。
+const AGE_CHECK_TIMEOUT_MS = 5000;
+
+function withDeadline<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  signal.throwIfAborted();
+  const aborted = new Promise<never>((_resolve, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+  return Promise.race([promise, aborted]);
+}
+
 // 年齢制限は、discord.js の cache ではなく、そのたびに Discord の API の応答そのものから読む。cache は Gateway の再接続の
 // あいだの変更をまだ受け取っていないことがあり、チャンネルの種類を変えると object も置き換わる。
 // client.channels.fetch は force でも応答を cache の object に重ねるので、応答に nsfw が無いと古い値が残る。
-// nsfw が true でないとき、読めないとき (チャンネルが消された、API が失敗した) は、年齢制限が無いものとして扱う。
+// nsfw が true でないとき、読めないとき (チャンネルが消された、API が失敗した、締め切りを過ぎた) は、年齢制限が無いものとして扱う。
+// 締め切りは、Discord の 429 で読み取りが長く待たされ、作業の枠を埋めてほかのチャンネルへの返信まで止めるのを防ぐ。
+// discord.js の REST は 429 の後の待ちを signal で打ち切らないので、待ちそのものを締め切りで見切る。
 export async function fetchAgeRestricted(
   rest: Pick<REST, "get">,
   channelId: string,
+  timeoutMs: number = AGE_CHECK_TIMEOUT_MS,
 ): Promise<boolean> {
+  const signal = AbortSignal.timeout(timeoutMs);
+  const get = (id: string) => withDeadline(rest.get(Routes.channel(id), { signal }), signal);
   try {
-    const current = await rest.get(Routes.channel(channelId));
+    const current = await get(channelId);
     if (typeof current !== "object" || current === null) return false;
     if (!("type" in current) || !THREAD_TYPES.has(current.type)) {
       return "nsfw" in current && current.nsfw === true;
     }
     // スレッドは親のチャンネルの年齢制限に従う。
     if (!("parent_id" in current) || typeof current.parent_id !== "string") return false;
-    const parent = await rest.get(Routes.channel(current.parent_id));
+    const parent = await get(current.parent_id);
     return (
       typeof parent === "object" && parent !== null && "nsfw" in parent && parent.nsfw === true
     );
@@ -86,7 +102,10 @@ async function handleDelete(interaction: ButtonInteraction): Promise<void> {
   }
   await interaction.deferUpdate();
   try {
-    await interaction.message.delete();
+    // interaction.message.delete() は、再起動の後に cache に無いスレッドでは API を呼ばずに失敗するので、API で直接消す。
+    await interaction.client.rest.delete(
+      Routes.channelMessage(interaction.message.channelId, interaction.message.id),
+    );
   } catch (error) {
     // ロックしてアーカイブしたスレッドなど、bot が消せない場所では、押した人にそれを伝える。
     console.warn(`返信を削除できない (${errorName(error)})`);

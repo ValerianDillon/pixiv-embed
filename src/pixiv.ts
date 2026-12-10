@@ -280,15 +280,15 @@ export function parseIllustFor(id: string): (body: unknown) => IllustBody | null
 
 // 画像の URL が無いか取得を許さない形なのは、年齢制限のある作品へのログインしていない取得への応答と見ている (未確認)。
 function illustMissingImages(illust: IllustBody): number {
-  return toPximgPath(illust.urls.regular) === null ? 1 : 0;
+  return toPximgPath(illust.urls.regular, illust.illustId) === null ? 1 : 0;
 }
 
 // 1 ページでも使える URL が無いか、作品のページ数より一覧が短ければ、ページ指定やギャラリーで欠けるので、次のアカウントで試し直す。
 // 作品のページ数を超えた分は表示に使わないので数えない (表示と同じく、ページ数で切る)。
-function pagesMissingImages(pages: PageBody[], pageCount: number): number {
+function pagesMissingImages(pages: PageBody[], id: string, pageCount: number): number {
   const unusable = pages
     .slice(0, pageCount)
-    .filter((page) => toPximgPath(page.urls.regular) === null).length;
+    .filter((page) => toPximgPath(page.urls.regular, id) === null).length;
   return unusable + Math.max(0, pageCount - pages.length);
 }
 
@@ -302,6 +302,6 @@ export function fetchPages(
   sessions: Session[],
 ): Promise<FetchResult<PageBody[]>> {
   return fetchAjax(`illust/${id}/pages`, "pages", parsePages, sessions, (pages) =>
-    pagesMissingImages(pages, pageCount),
+    pagesMissingImages(pages, id, pageCount),
   );
 }
