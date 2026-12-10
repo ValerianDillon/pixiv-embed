@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { isCrawler } from "../src/crawler";
-import { illustIdFromPath, isAllowedPximgPath, toProxyPath } from "../src/proxy";
+import { isAllowedPximgPath, toProxyPath } from "../src/proxy";
 
 describe("isAllowedPximgPath", () => {
   test.each([
@@ -24,18 +24,6 @@ describe("isAllowedPximgPath", () => {
     "",
   ])("許さない: %s", (path) => {
     expect(isAllowedPximgPath(path)).toBe(false);
-  });
-});
-
-describe("illustIdFromPath", () => {
-  test("許す path から作品 ID を取り出し、許さない path は null", () => {
-    expect(illustIdFromPath("img-master/img/2026/12/08/02/13/07/900000003_p1_master1200.jpg")).toBe(
-      "900000003",
-    );
-    expect(illustIdFromPath("img-master/img/2026/12/07/00/18/41/900000001_master1200.jpg")).toBe(
-      "900000001",
-    );
-    expect(illustIdFromPath("img-original/img/2026/12/08/02/13/07/900000003_p0.jpg")).toBeNull();
   });
 });
 

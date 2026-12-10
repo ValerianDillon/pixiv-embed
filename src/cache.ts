@@ -26,7 +26,7 @@ export async function matchOrMiss(cache: EdgeCache, key: string): Promise<Respon
   }
 }
 
-// pixiv の ajax の成功した結果だけを ttlSeconds のあいだ保存する。失敗は保存せず、次の要求で取り直す。
+// pixiv の ajax の成功した結果だけを ttlSeconds のあいだ保存する。失敗と partial は保存せず、次の要求で取り直す。
 // 保存した値も取り出すときに parse で確認し直し、壊れていればキャッシュにないものとして取り直す。
 export async function cachedAjax<T>(
   key: string,
@@ -50,7 +50,7 @@ export async function cachedAjax<T>(
     }
   }
   const result = await load();
-  if (result.ok && cache !== undefined) {
+  if (result.ok && result.partial !== true && cache !== undefined) {
     const stored = new Response(JSON.stringify(result.body), {
       headers: {
         "Content-Type": "application/json",

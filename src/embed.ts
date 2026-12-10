@@ -1,14 +1,20 @@
-// 作品情報から Discord の埋め込み (OG タグと oEmbed) を組み立てる純粋関数。
+// 作品情報から Discord の埋め込み (Component Embed、OG タグ、oEmbed) を組み立てる純粋関数。
 // 上限は Discord の Link Previews の仕様による: タイトル 70 バイト、説明 350 バイト、og:image は 4 枚まで。
+// Component Embed は、Media Gallery に 10 枚まで、JSON 全体で 3000 バイトまで。
 
 import type { IllustBody, PageBody } from "./pixiv";
 import { PIXIV_ORIGIN } from "./pixiv";
 import { toProxyPath } from "./proxy";
 
 export const MAX_IMAGES = 4;
+export const MAX_GALLERY_IMAGES = 10;
+export const COMPONENT_EMBED_MAX_BYTES = 3000;
+// Component Embed の本文 (補足、説明文、タグ) は OG の説明より長く出せるが、JSON の上限に収まるよう、まずこの長さで切る。
+const COMPONENT_TEXT_MAX_BYTES = 1000;
 export const TITLE_MAX_BYTES = 70;
 export const DESCRIPTION_MAX_BYTES = 350;
 export const THEME_COLOR = "#0096fa";
+const THEME_COLOR_INT = 0x00_96_fa;
 
 export interface EmbedImage {
   path: string;
@@ -21,10 +27,16 @@ export interface Embed {
   title: string;
   description: string;
   url: string;
-  // 作者が分かる (oEmbed で作者行を出せる) とき true。
-  hasAuthor: boolean;
+  // 作者が分かるときだけ値を持つ。oEmbed と Component Embed の作者行に使う。
+  author: { name: string; url: string } | null;
   publishedAt: string;
+  // og:image に出す画像 (4 枚まで)。
   images: EmbedImage[];
+  // Component Embed の Media Gallery に出す画像 (10 枚まで) と、その下に添える本文。author が null なら使わない。
+  gallery: EmbedImage[];
+  galleryText: string;
+  // 年齢区分 (R-18 など)。Component Embed では本文を切っても残るよう、作者の行に書く。
+  rating: string | null;
 }
 
 // master1200 は長辺を 1200px に収めた縮小版で、元より大きくはしない (1200x2064 の作品で 698x1200 を実測)。
@@ -87,40 +99,46 @@ export function truncateBytes(text: string, maxBytes: number): string {
   return out + ellipsis;
 }
 
-// 画像を出してよいのは xRestrict が 0 (全年齢) と分かっている作品だけである。
-export function isAllAges(illust: IllustBody): boolean {
-  return illust.xRestrict === 0;
-}
-
-function restrictionNote(illust: IllustBody): string | null {
-  if (isAllAges(illust)) return null;
-  if (illust.xRestrict === 1) return "R-18 作品のため画像は表示しない";
-  if (illust.xRestrict === 2) return "R-18G 作品のため画像は表示しない";
-  return "年齢制限のある作品のため画像は表示しない";
+// 年齢制限のある作品も画像を出す。貼った作品の内容は貼った人が責任を持ち、このサービスは作品をそのまま見せる。
+// URL を差し替える形ではチャンネルが NSFW 指定かを知る手段がないので、検閲はせず、説明の先頭に区分を書くだけにする。
+function restrictionLabel(illust: IllustBody): string | null {
+  if (illust.xRestrict === 0) return null;
+  if (illust.xRestrict === 1) return "R-18";
+  if (illust.xRestrict === 2) return "R-18G";
+  return "年齢制限あり";
 }
 
 // pages は複数ページの作品の /pages の応答で、1 枚の作品か取得に失敗したときは null。
-// 範囲外の page や、pages がなくて選べない page は、指定がないものとして扱う。
+// 作品のページ数を超える page や、使える pages がなくて選べない page は、指定がないものとして扱う。
+// 許可しない形の URL のページは飛ばすので、返す枚数が limit より少ないことがある。
 function collectImages(
   illust: IllustBody,
   pages: PageBody[] | null,
   page: number | null,
-): { images: EmbedImage[]; selectedPage: number | null } {
-  const sources: { url: string | null; width: number; height: number }[] =
-    pages !== null && pages.length > 0
-      ? pages.map((p) => ({ url: p.urls.regular, width: p.width, height: p.height }))
-      : [{ url: illust.urls.regular, width: illust.width, height: illust.height }];
-  const selectedPage = page !== null && page >= 1 && page <= sources.length ? page : null;
+  limit: number,
+): { images: EmbedImage[]; selectedPage: number | null; gaps: boolean } {
+  const cover = { url: illust.urls.regular, width: illust.width, height: illust.height };
+  // 保存した一覧が古く、今の作品のページ数より長いことがあるので、ページ数で切る。
+  const listed = (pages ?? []).slice(0, illust.pageCount);
+  // 使える URL が 1 ページも無い一覧は、取れなかった一覧と同じく表紙だけにし、ページ指定も効かせない。
+  const usable = listed.some((p) => toProxyPath(p.urls.regular) !== null);
+  const sources: { url: string | null; width: number; height: number }[] = usable
+    ? listed.map((p) => ({ url: p.urls.regular, width: p.width, height: p.height }))
+    : [cover];
+  // 一覧の 1 ページ目の URL が欠けていても、作品情報の表紙 (1 ページ目と同じ画像) で補う。
+  if (toProxyPath(sources[0]?.url ?? null) === null) sources[0] = cover;
+  // 使える一覧があれば、一覧が作品のページ数より短くてもページ数までの番号を受け、一覧に無いページは画像なしにする。
+  const lastPage = usable ? illust.pageCount : sources.length;
+  const selectedPage = page !== null && page >= 1 && page <= lastPage ? page : null;
   const selected =
-    selectedPage !== null
-      ? sources.slice(selectedPage - 1, selectedPage)
-      : sources.slice(0, MAX_IMAGES);
+    selectedPage !== null ? sources.slice(selectedPage - 1, selectedPage) : sources.slice(0, limit);
   const images: EmbedImage[] = [];
   for (const src of selected) {
     const path = toProxyPath(src.url);
     if (path !== null) images.push({ path, ...masterSize(src.width, src.height) });
   }
-  return { images, selectedPage };
+  // gaps は、選んだページのうち URL の欠けで出せなかったものがあるか。あれば出した画像は先頭から続いていない。
+  return { images, selectedPage, gaps: images.length < selected.length };
 }
 
 // page は 1 始まりのページ番号 (URL の /artworks/:id/:page)。
@@ -129,35 +147,52 @@ export function buildEmbed(
   pages: PageBody[] | null,
   page: number | null,
 ): Embed {
-  const restriction = restrictionNote(illust);
-  const { images, selectedPage: validPage } =
-    restriction === null ? collectImages(illust, pages, page) : { images: [], selectedPage: null };
-
-  const notes: string[] = [];
-  if (restriction !== null) notes.push(restriction);
-  if (illust.illustType === 2) notes.push("うごイラ (1 枚目の静止画)");
-  if (illust.aiType === 2) notes.push("AI 生成作品");
-  if (illust.pageCount > 1) {
-    if (validPage !== null) notes.push(`全 ${illust.pageCount} 枚中 ${validPage} 枚目`);
-    else if (restriction === null && illust.pageCount > images.length && images.length > 0)
-      notes.push(`全 ${illust.pageCount} 枚 (最初の ${images.length} 枚を表示)`);
-    else notes.push(`全 ${illust.pageCount} 枚`);
-  }
-
-  const tags = illust.tags.tags.map((t) => `#${t.tag}`).join(" ");
-  const parts = [notes.join(" · "), commentToText(illust.illustComment), tags].filter(
-    (part) => part.length > 0,
-  );
+  const og = collectImages(illust, pages, page, MAX_IMAGES);
+  const { images } = og;
+  const galleryPick = collectImages(illust, pages, page, MAX_GALLERY_IMAGES);
+  const gallery = galleryPick.images;
 
   return {
     id: illust.illustId,
     title: truncateBytes(illust.illustTitle, TITLE_MAX_BYTES),
-    description: truncateBytes(parts.join("\n\n"), DESCRIPTION_MAX_BYTES),
+    description: truncateBytes(bodyText(illust, og, true), DESCRIPTION_MAX_BYTES),
     url: `${PIXIV_ORIGIN}/artworks/${illust.illustId}`,
-    hasAuthor: true,
+    author: { name: illust.userName, url: `${PIXIV_ORIGIN}/users/${illust.userId}` },
     publishedAt: illust.createDate,
     images,
+    gallery,
+    rating: restrictionLabel(illust),
+    galleryText: truncateBytes(bodyText(illust, galleryPick, false), COMPONENT_TEXT_MAX_BYTES),
   };
+}
+
+// 補足、作品の説明文、タグの順に並べる。補足の「n 枚を表示」は、出す先 (OG かギャラリーか) の枚数で書き、
+// 欠けたページを飛ばしていなければ「最初の」と添える。
+function bodyText(
+  illust: IllustBody,
+  picked: { images: EmbedImage[]; selectedPage: number | null; gaps: boolean },
+  withRating: boolean,
+): string {
+  const shown = picked.images.length;
+  const selectedPage = picked.selectedPage;
+  const notes: string[] = [];
+  const rating = restrictionLabel(illust);
+  if (withRating && rating !== null) notes.push(rating);
+  if (illust.illustType === 2) notes.push("うごイラ (1 枚目の静止画)");
+  if (illust.aiType === 2) notes.push("AI 生成作品");
+  if (illust.pageCount > 1) {
+    if (selectedPage !== null)
+      notes.push(
+        `全 ${illust.pageCount} 枚中 ${selectedPage} 枚目${shown === 0 ? " (画像を取得できなかった)" : ""}`,
+      );
+    else if (illust.pageCount > shown && shown > 0)
+      notes.push(`全 ${illust.pageCount} 枚 (${picked.gaps ? "" : "最初の "}${shown} 枚を表示)`);
+    else notes.push(`全 ${illust.pageCount} 枚`);
+  }
+  const tags = illust.tags.tags.map((t) => `#${t.tag}`).join(" ");
+  return [notes.join(" · "), commentToText(illust.illustComment), tags]
+    .filter((part) => part.length > 0)
+    .join("\n\n");
 }
 
 // 作品情報を取れなかったときの埋め込み。Discord は 2xx でないとプレビューを出さないので、理由と元の作品へのリンクを出す。
@@ -168,9 +203,12 @@ export function buildUnavailableEmbed(id: string): Embed {
     title: `pixiv の作品 ${id}`,
     description: "作品情報を取得できなかった。削除・非公開か、ログインが要る作品の可能性がある。",
     url: `${PIXIV_ORIGIN}/artworks/${id}`,
-    hasAuthor: false,
+    author: null,
     publishedAt: "",
     images: [],
+    gallery: [],
+    galleryText: "",
+    rating: null,
   };
 }
 
@@ -206,7 +244,11 @@ export function renderHtml(embed: Embed, origin: string): string {
       meta("property", "og:image:height", String(image.height)),
     );
   }
-  if (embed.hasAuthor) {
+  if (embed.author !== null) {
+    const payload = componentEmbedPayload(embed, origin);
+    if (payload !== null) {
+      tags.push(`<script id="discord:component-embed" type="application/json">${payload}</script>`);
+    }
     const oembedUrl = `${origin}/oembed?id=${embed.id}`;
     tags.push(
       `<link rel="alternate" type="application/json+oembed" href="${escapeHtml(oembedUrl)}">`,
@@ -226,6 +268,78 @@ export function renderHtml(embed: Embed, origin: string): string {
     `<a href="${escapeHtml(embed.url)}">${escapeHtml(embed.title)}</a>`,
     "</body></html>",
   ].join("\n");
+}
+
+const MARKDOWN_SYMBOL = /[\\*_~`|[\]()<>#-]/g;
+// URL の中の対になった括弧 (Wikipedia の …/Example_(disambiguation) など) は URL に含め、対にならない括弧で URL を終える。
+const URL_IN_TEXT = /https?:\/\/(?:[^\s<>()[\]]|\([^\s<>()[\]]*\))+/g;
+
+function escapeSymbols(text: string): string {
+  // 行頭の「1. 」は番号付きのリストになるので、点も打ち消す。
+  return text.replace(MARKDOWN_SYMBOL, "\\$&").replace(/^(\s*\d+)\./gm, "$1\\.");
+}
+
+// Discord の markdown で意味を持つ記号を、バックスラッシュで打ち消す。作品名やタグの記号を書式として解釈させないため。
+// 本文の URL は打ち消さない。バックスラッシュが入ると URL がそこで切れ、リンクにならなくなるため。
+// URL の直後の括弧は打ち消す。
+export function escapeMarkdown(text: string): string {
+  let out = "";
+  let last = 0;
+  for (const match of text.matchAll(URL_IN_TEXT)) {
+    out += escapeSymbols(text.slice(last, match.index)) + match[0];
+    last = match.index + match[0].length;
+  }
+  return out + escapeSymbols(text.slice(last));
+}
+
+// リンクのラベル ([...]) の中は URL も含めてすべて打ち消す。ラベルの中の URL はリンクにならなくてよく、] でラベルが閉じるのを防ぐ。
+export function escapeLinkLabel(text: string): string {
+  return escapeSymbols(text);
+}
+
+// <script> の中に置くので、要素を閉じうる < と、HTML として解釈されうる > と & を \u の形にする。
+// JavaScript で改行とみなされる U+2028 と U+2029 も同じく逃がす。Discord はこの形の長さで 3000 バイトを数える。
+function scriptSafeJson(value: unknown): string {
+  return JSON.stringify(value).replace(
+    /[<>&\u2028\u2029]/g,
+    (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+}
+
+function componentEmbed(
+  embed: Embed,
+  author: { name: string; url: string },
+  origin: string,
+  text: string,
+) {
+  const rating = embed.rating === null ? "" : ` · ${escapeLinkLabel(embed.rating)}`;
+  const heading = `## [${escapeLinkLabel(embed.title)}](${embed.url})\n[${escapeLinkLabel(author.name)}](${author.url})${rating}`;
+  const content = text === "" ? heading : `${heading}\n\n${escapeMarkdown(text)}`;
+  const components: unknown[] = [{ type: 10, content }];
+  if (embed.gallery.length > 0) {
+    components.push({
+      type: 12,
+      items: embed.gallery.map((image) => ({ media: { url: `${origin}${image.path}` } })),
+    });
+  }
+  return { component: { type: 17, accent_color: THEME_COLOR_INT, components } };
+}
+
+// 本文を 100 バイトずつ短くしながら 3000 バイトに収まる形を探す。本文を空にしても収まらなければ、Component Embed を出さず OG に任せる。
+export function componentEmbedPayload(embed: Embed, origin: string): string | null {
+  if (embed.author === null) return null;
+  const encoder = new TextEncoder();
+  const full = embed.galleryText;
+  const candidates = [full];
+  for (let budget = encoder.encode(full).length - 100; budget > 0; budget -= 100) {
+    candidates.push(truncateBytes(full, budget));
+  }
+  candidates.push("");
+  for (const text of candidates) {
+    const json = scriptSafeJson(componentEmbed(embed, embed.author, origin, text));
+    if (encoder.encode(json).length <= COMPONENT_EMBED_MAX_BYTES) return json;
+  }
+  return null;
 }
 
 export interface OEmbed {
