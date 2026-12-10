@@ -61,6 +61,24 @@ describe("fetchAgeRestricted", () => {
     expect(await fetchAgeRestricted(rest, "c2")).toBe(false);
   });
 
+  test("スレッドの親のチャンネルの読み取りにも、同じ締め切りと signal を使う", async () => {
+    const signals: unknown[] = [];
+    const rest: Pick<REST, "get"> = {
+      get: (route, options) => {
+        signals.push(options?.signal);
+        return route === "/channels/t1"
+          ? Promise.resolve({ type: 11, parent_id: "p1" })
+          : new Promise(() => {});
+      },
+    };
+    const started = performance.now();
+    expect(await fetchAgeRestricted(rest, "t1", 50)).toBe(false);
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(signals).toHaveLength(2);
+    expect(signals[0]).toBeInstanceOf(AbortSignal);
+    expect(signals[1]).toBe(signals[0]);
+  });
+
   test("締め切りまでに読めなければ、待ちを打ち切って年齢制限が無いものとして扱う", async () => {
     const rest: Pick<REST, "get"> = { get: () => new Promise(() => {}) };
     const started = performance.now();
