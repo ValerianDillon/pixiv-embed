@@ -72,20 +72,35 @@ describe("fetchImage", () => {
     expect(lines[0]).toStartWith("pixiv の画像を取れない: HTTP ");
   });
 
-  test("上限を超える画像は、Content-Length が無くても読みながら捨てる", async () => {
-    stub.routes[`https://i.pximg.net/${IMG_PATH}`] = () =>
-      new Response(
-        new ReadableStream({
-          start(controller) {
-            controller.enqueue(new Uint8Array(600));
-            controller.enqueue(new Uint8Array(600));
-            controller.close();
+  test("上限を超える画像は、Content-Length が無くても、超えた時点で読むのをやめて捨てる", async () => {
+    // 600 バイトずつ 5 回まで返す本文。読まれた回数と、取り消されたかを記録する。
+    let pulls = 0;
+    let cancelled = false;
+    stub.routes[`https://i.pximg.net/${IMG_PATH}`] = () => {
+      pulls = 0;
+      cancelled = false;
+      return new Response(
+        new ReadableStream(
+          {
+            pull(controller) {
+              pulls += 1;
+              if (pulls > 5) controller.close();
+              else controller.enqueue(new Uint8Array(600));
+            },
+            cancel() {
+              cancelled = true;
+            },
           },
-        }),
+          { highWaterMark: 0 },
+        ),
         { headers: { "Content-Type": "image/jpeg" } },
       );
+    };
     expect(await fetchImage(IMG_PATH, 1000)).toBeNull();
-    expect((await fetchImage(IMG_PATH, 1200))?.data.byteLength).toBe(1200);
+    expect(pulls).toBe(2);
+    expect(cancelled).toBe(true);
+    expect((await fetchImage(IMG_PATH, 3000))?.data.byteLength).toBe(3000);
+    expect(cancelled).toBe(false);
   });
 
   test("Content-Length が上限を超えていれば読まずに捨てる", async () => {

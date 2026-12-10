@@ -18,10 +18,26 @@ describe("extractLinks", () => {
     });
   });
 
-  test("末尾の句読点と閉じ括弧は URL に含めない", () => {
-    expect(extractLinks("(https://www.pixiv.net/artworks/5). 見て!").artworks).toEqual([
-      { id: "5", page: null },
-    ]);
+  test("末尾の句読点と閉じ括弧、続く全角の句読点、書式の記号は URL に含めない", () => {
+    for (const content of [
+      "(https://www.pixiv.net/artworks/5). 見て!",
+      "https://www.pixiv.net/artworks/5。",
+      "**https://www.pixiv.net/artworks/5**",
+      "_https://www.pixiv.net/artworks/5_ と",
+      "~~https://www.pixiv.net/artworks/5~~",
+      "https://www.pixiv.net/artworks/5、すごい",
+    ]) {
+      expect(extractLinks(content)).toEqual({
+        artworks: [{ id: "5", page: null }],
+        hasOtherLinks: false,
+      });
+    }
+  });
+
+  test("同じ作品の別のページの URL は応えず、ほかのリンクとして数える", () => {
+    expect(
+      extractLinks("https://www.pixiv.net/artworks/9/1 https://www.pixiv.net/artworks/9/2"),
+    ).toEqual({ artworks: [{ id: "9", page: 1 }], hasOtherLinks: true });
   });
 
   test("4 つ目以降の作品と、同じ作品の 2 つ目の URL には応えない", () => {

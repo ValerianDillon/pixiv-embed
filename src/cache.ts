@@ -1,4 +1,4 @@
-// プロセスの中だけに置く、期限付きの保存。再起動で消える。
+// プロセスの中だけに置く、期限付きの保存。期限を過ぎたものは次の set か sweep で、残りは再起動で消える。
 // 作品情報とページの一覧、同じチャンネルで応えた作品、利用者ごとの回数に使い、外へは持ち出さない (docs/privacy.md)。
 
 export class TtlCache<T> {
@@ -25,7 +25,17 @@ export class TtlCache<T> {
     this.entries.delete(key);
   }
 
+  // 期限を過ぎたものを捨てる。期限の長さは一定で、set は入れ直すので、Map の先頭から期限の早い順に並んでいる。
+  sweep(): void {
+    const now = this.now();
+    for (const [key, entry] of this.entries) {
+      if (entry.expiresAt > now) break;
+      this.entries.delete(key);
+    }
+  }
+
   set(key: string, value: T): void {
+    this.sweep();
     this.entries.delete(key);
     this.entries.set(key, { value, expiresAt: this.now() + this.ttlMs });
     while (this.entries.size > this.maxEntries) {

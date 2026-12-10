@@ -5,7 +5,7 @@ on:
     # published ではなく released にする。published は prerelease の公開でも起動する一方、
     # prerelease を後から正式版に変えたときには起動しないため、その Release のイメージが公開されない
     types: [released]
-  # Release を作り直さずにイメージだけ出し直したいときに使う。タグは完全な SHA だけになる
+  # Release を作り直さずにイメージだけ出したいときに使う。タグは完全な SHA だけになる
   workflow_dispatch:
 
 permissions: {}
@@ -15,8 +15,8 @@ permissions: {}
 # (待機を積む queue: max は ci.yml が固定する actionlint 1.7.12 が受け付けない)。
 # Release のタグ名は下の検証で変換の起きない形に限るので、別のコミットの実行どうしで公開タグが重なるのは、
 # 同じ Git タグを別のコミットへ付け替え、前の実行が終わる前に公開し直した場合だけである。この場合は防がない。
-# 同じコミットで置き換えられる実行は、publish job を含むなら先行の実行が SHA のタグを書いた時点でどのみち失敗する。
-# attest job だけの再実行が置き換えられた場合は、もう一度再実行する。
+# 同じコミットで待機中の実行は、後から来た実行に置き換えられる。置き換えられた実行 (attest job だけの再実行を含む) は、
+# 先行の実行が終わってからもう一度実行する。
 concurrency:
   group: publish-image-${{ github.sha }}
   cancel-in-progress: false
@@ -60,9 +60,11 @@ jobs:
           images: ${{ env.IMAGE }}
           # latest は付けない。デプロイ側は digest で固定するので、動くタグは誤った取り込みの元になるだけである
           flavor: latest=false
+          # SHA のタグは手動の実行にだけ付ける。Release にも付けると、手動で公開した commit を後で Release にしたとき、
+          # 既存の SHA のタグで上書きの防止に止められ、Release のタグも公開されない。
           tags: |
             type=raw,value=${{ github.event.release.tag_name }},enable=${{ github.event_name == 'release' }}
-            type=sha,format=long,prefix=
+            type=sha,format=long,prefix=,enable=${{ github.event_name == 'workflow_dispatch' }}
       # GHCR はタグを書き換え不可にできないため、push 前に既存タグを確認して上書きを防ぐ。
       # 判定はレジストリの manifest API の HTTP 状態で行う。404 だけを「無い」と扱い、
       # それ以外の応答 (認証失敗など) は存在を否定できないので、push せずに落とす。

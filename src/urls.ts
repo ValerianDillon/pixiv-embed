@@ -17,8 +17,10 @@ export interface ExtractedLinks {
   hasOtherLinks: boolean;
 }
 
-// Discord がリンクとして扱う URL。末尾の句読点は Discord と同じく URL に含めない。
-const URL_PATTERN = /https?:\/\/[^\s<>"]+[^\s<>".,:;!?'"\])}]/g;
+// URL に使える ASCII の文字の並び。pixiv の作品 URL は ASCII だけなので、続く全角の句読点や、
+// **URL** のような書式の記号 (* と |) を URL に含めない。末尾の句読点、閉じ括弧、_URL_ と ~~URL~~ の記号は後で除く。
+const URL_PATTERN = /https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()+,;=%]+/g;
+const TRAILING_PUNCTUATION = /[.,:;!?'")\]_~]+$/;
 
 const PIXIV_HOSTS = new Set(["www.pixiv.net", "pixiv.net"]);
 const ARTWORK_PATH = /^\/(?:[a-z]{2}(?:-[a-z]{2,4})?\/)?artworks\/(\d+)(?:\/(\d+))?\/?$/;
@@ -75,13 +77,17 @@ export function extractLinks(content: string): ExtractedLinks {
       hasOtherLinks = true;
       continue;
     }
-    const ref = parseArtworkUrl(match[0]);
+    const ref = parseArtworkUrl(match[0].replace(TRAILING_PUNCTUATION, ""));
     if (ref === null) {
       hasOtherLinks = true;
       continue;
     }
-    // 同じ作品の URL が並んでいたら、最初の 1 つだけに応える。
-    if (artworks.some((a) => a.id === ref.id)) continue;
+    // 同じ作品の URL が並んでいたら、最初の 1 つだけに応える。ページの違う URL は、応えないリンクとして数える。
+    const same = artworks.find((a) => a.id === ref.id);
+    if (same !== undefined) {
+      if (same.page !== ref.page) hasOtherLinks = true;
+      continue;
+    }
     if (artworks.length >= MAX_ARTWORKS_PER_MESSAGE) {
       hasOtherLinks = true;
       continue;

@@ -5,7 +5,7 @@ node_modules
 test
 docs
 *.md
-.env*
+**/.env*
 Dockerfile*
 .dockerignore
 .markdownlint-cli2.jsonc

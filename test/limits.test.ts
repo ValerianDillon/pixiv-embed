@@ -14,6 +14,24 @@ describe("TtlCache", () => {
     expect(cache.get("a")).toBeUndefined();
   });
 
+  test("sweep と set は期限を過ぎたものを捨て、期限内のものは残す", () => {
+    let now = 0;
+    const cache = new TtlCache<number>(100, 10, () => now);
+    cache.set("a", 1);
+    now = 50;
+    cache.set("b", 2);
+    now = 100;
+    cache.sweep();
+    expect([...(cache as unknown as { entries: Map<string, unknown> }).entries.keys()]).toEqual([
+      "b",
+    ]);
+    now = 150;
+    cache.set("c", 3);
+    expect([...(cache as unknown as { entries: Map<string, unknown> }).entries.keys()]).toEqual([
+      "c",
+    ]);
+  });
+
   test("上限を超えたら最も古く入れたものから捨てる", () => {
     const cache = new TtlCache<number>(1000, 2);
     cache.set("a", 1);

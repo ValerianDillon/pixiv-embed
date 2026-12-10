@@ -2,7 +2,7 @@
 
 import type { APIMessageTopLevelComponent } from "discord.js";
 
-import type { ArtworkLoader } from "./artwork";
+import type { Artwork, ArtworkLoader } from "./artwork";
 import type { FetchedImage } from "./pximg";
 import { fetchImage } from "./pximg";
 import type { ReplyInput } from "./render";
@@ -15,8 +15,9 @@ export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 export const MAX_TOTAL_IMAGE_BYTES = 24 * 1024 * 1024;
 
 export interface ChannelContext {
-  // チャンネル (スレッドなら親のチャンネル) に年齢制限が付いているか。
-  ageRestricted: boolean;
+  // チャンネル (スレッドなら親のチャンネル) に今、年齢制限が付いているか。
+  // 値ではなく関数で受け、画像を取り終えた後にもう一度読む。
+  ageRestricted: () => boolean;
   // bot がこのチャンネルでファイルを添付できるか。
   canAttach: boolean;
   // URL を貼った人の利用者 ID。
@@ -39,9 +40,26 @@ export async function buildReply(
 ): Promise<ReplyPayload | null> {
   const artwork = await loader.load(ref.id);
   if (artwork === null) return null;
+  const adult = ctx.ageRestricted();
+  const reply = await compose(ref, artwork, ctx, adult, fetchImg);
+  // 画像を取るあいだ (最大で数十秒) にチャンネルの年齢制限が外されたら、年齢制限の無いチャンネルとして組み直す。
+  // この確認から送信までのあいだに外された場合は防げない。
+  if (adult && !showsFullContent(artwork.illust, false) && !ctx.ageRestricted()) {
+    return compose(ref, artwork, ctx, false, fetchImg);
+  }
+  return reply;
+}
+
+async function compose(
+  ref: ArtworkRef,
+  artwork: Artwork,
+  ctx: ChannelContext,
+  adult: boolean,
+  fetchImg: ImageFetcher,
+): Promise<ReplyPayload> {
   const selection = selectImages(artwork.illust, artwork.pages, ref.page);
   let imagesWithheld: ReplyInput["imagesWithheld"] = null;
-  if (!showsFullContent(artwork.illust, ctx.ageRestricted)) imagesWithheld = "age";
+  if (!showsFullContent(artwork.illust, adult)) imagesWithheld = "age";
   else if (!ctx.canAttach) imagesWithheld = "permission";
 
   const files: FetchedImage[] = [];
@@ -65,5 +83,5 @@ export async function buildReply(
     imagesWithheld,
     posterId: ctx.posterId,
   };
-  return { components: buildReplyComponents(input, ctx.ageRestricted), files };
+  return { components: buildReplyComponents(input, adult), files };
 }

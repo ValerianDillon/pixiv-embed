@@ -46,6 +46,10 @@ export class UserRateLimit {
     this.hits = new TtlCache<number[]>(windowMs, 10_000, now);
   }
 
+  sweep(): void {
+    this.hits.sweep();
+  }
+
   take(userId: string): boolean {
     const now = this.now();
     const recent = (this.hits.get(userId) ?? []).filter((at) => at > now - this.windowMs);
@@ -65,6 +69,10 @@ export class ChannelDedupe {
 
   constructor(windowMs: number, now: () => number = Date.now) {
     this.seen = new TtlCache<true>(windowMs, 10_000, now);
+  }
+
+  sweep(): void {
+    this.seen.sweep();
   }
 
   // まだ応えていなければ記録して true を返す。

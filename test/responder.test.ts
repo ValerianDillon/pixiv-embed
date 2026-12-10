@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import type { Artwork, ArtworkLoader } from "../src/artwork";
 import type { FetchedImage } from "../src/pximg";
 import type { ChannelContext, ImageFetcher } from "../src/responder";
-import { buildReply, MAX_IMAGE_BYTES, MAX_TOTAL_IMAGE_BYTES } from "../src/responder";
+import { buildReply } from "../src/responder";
 import { fixtures } from "./helpers";
 
 const { tall, tallPages, many, manyPages } = fixtures;
@@ -23,8 +23,8 @@ function imagesOf(size = 3, fail: string[] = []) {
   return { fetcher, requests };
 }
 
-const plain: ChannelContext = { ageRestricted: false, canAttach: true, posterId: "42" };
-const adult: ChannelContext = { ageRestricted: true, canAttach: true, posterId: "42" };
+const plain: ChannelContext = { ageRestricted: () => false, canAttach: true, posterId: "42" };
+const adult: ChannelContext = { ageRestricted: () => true, canAttach: true, posterId: "42" };
 const names = (files: FetchedImage[] | undefined) => files?.map((f) => f.name);
 
 describe("buildReply", () => {
@@ -101,19 +101,76 @@ describe("buildReply", () => {
     expect(names(reply?.files)).toEqual(["900000003_p1_master1200.jpg"]);
   });
 
-  test("1 枚の上限と送信の全体の上限を、残りの容量に合わせて渡し、使い切ったら取りに行かない", async () => {
-    const size = 7 * 1024 * 1024;
-    const { fetcher, requests } = imagesOf(size);
+  test("画像を取るあいだにチャンネルの年齢制限が外されたら、R-18 の画像と本文を出さない返信に組み直す", async () => {
+    let restricted = true;
+    const { fetcher, requests } = imagesOf();
+    const flipping: ImageFetcher = async (path, maxBytes) => {
+      restricted = false;
+      return fetcher(path, maxBytes);
+    };
     const reply = await buildReply(
+      { id: "900000003", page: null },
+      loaderOf({ illust: { ...tall, xRestrict: 1 }, pages: tallPages }),
+      { ...plain, ageRestricted: () => restricted },
+      flipping,
+    );
+    expect(requests).toHaveLength(2);
+    expect(reply?.files).toEqual([]);
+    const json = JSON.stringify(reply?.components);
+    expect(json).toContain("画像、説明文、タグは年齢制限のあるチャンネルでのみ表示する");
+    expect(json).not.toContain("試験のために合成した");
+    expect(json).not.toContain("attachment://");
+  });
+
+  test("全年齢の作品は、年齢制限が外されても取り直さない", async () => {
+    let restricted = true;
+    const { fetcher, requests } = imagesOf();
+    const flipping: ImageFetcher = async (path, maxBytes) => {
+      restricted = false;
+      return fetcher(path, maxBytes);
+    };
+    const reply = await buildReply(
+      { id: "900000003", page: null },
+      loaderOf({ illust: tall, pages: tallPages }),
+      { ...plain, ageRestricted: () => restricted },
+      flipping,
+    );
+    expect(requests).toHaveLength(2);
+    expect(reply?.files).toHaveLength(2);
+  });
+
+  test("1 枚の上限と送信の全体の上限を、残りの容量に合わせて渡し、使い切ったら取りに行かない", async () => {
+    const MiB = 1024 * 1024;
+    // 7 MiB の画像は 3 枚で 21 MiB。4 枚目は残りの 3 MiB を上限に渡されて省かれ、残りが 7 MiB に満たないので以降も省かれる。
+    const seven = imagesOf(7 * MiB);
+    const partial = await buildReply(
       { id: "900000002", page: null },
       loaderOf({ illust: many, pages: manyPages }),
       plain,
-      fetcher,
+      seven.fetcher,
     );
-    // 7 MiB を 3 枚で 21 MiB。4 枚目は残り 3 MiB を上限に渡されて省かれ、それ以降も残りが 7 MiB に満たないので省かれる。
-    expect(reply?.files).toHaveLength(3);
-    expect(requests[0]?.maxBytes).toBe(MAX_IMAGE_BYTES);
-    expect(requests[3]?.maxBytes).toBe(MAX_TOTAL_IMAGE_BYTES - 3 * size);
-    expect(requests).toHaveLength(10);
+    expect(partial?.files).toHaveLength(3);
+    expect(seven.requests.map((r) => r.maxBytes)).toEqual([
+      8 * MiB,
+      8 * MiB,
+      8 * MiB,
+      3 * MiB,
+      3 * MiB,
+      3 * MiB,
+      3 * MiB,
+      3 * MiB,
+      3 * MiB,
+      3 * MiB,
+    ]);
+    // 8 MiB の画像は 3 枚で 24 MiB の上限を使い切るので、4 枚目からは取りに行かない。
+    const eight = imagesOf(8 * MiB);
+    const full = await buildReply(
+      { id: "900000002", page: null },
+      loaderOf({ illust: many, pages: manyPages }),
+      plain,
+      eight.fetcher,
+    );
+    expect(full?.files).toHaveLength(3);
+    expect(eight.requests).toHaveLength(3);
   });
 });

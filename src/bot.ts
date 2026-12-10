@@ -1,7 +1,14 @@
 // Discord の Gateway からメッセージを受け、pixiv の作品 URL に返信する。
 
 import type { ButtonInteraction, GuildTextBasedChannel, Message } from "discord.js";
-import { Client, Events, GatewayIntentBits, MessageFlags, PermissionFlagsBits } from "discord.js";
+import {
+  Client,
+  Events,
+  GatewayIntentBits,
+  MessageFlags,
+  Options,
+  PermissionFlagsBits,
+} from "discord.js";
 
 import type { ArtworkLoader } from "./artwork";
 import { ChannelDedupe, UserRateLimit, WorkQueue } from "./limits";
@@ -19,6 +26,8 @@ const USER_LIMIT = 10;
 const USER_WINDOW_MS = 60 * 1000;
 // 同じチャンネルで同じ作品に重ねて応えない時間。作品情報の保存と同じ長さにする。
 const DEDUPE_WINDOW_MS = 10 * 60 * 1000;
+// 期限を過ぎた重複と回数の記録を捨てる間隔。記録は期限の後、最長でこの時間だけ残る (docs/privacy.md)。
+const SWEEP_INTERVAL_MS = 60 * 1000;
 
 // メンションによる通知をすべて止め、返信先の人への通知も止める。
 // pixiv の作品名や本文の @everyone や @here は、Markdown の打ち消しでは止まらないため。
@@ -63,10 +72,17 @@ export function createClient(deps: BotDeps): Client {
       GatewayIntentBits.GuildMessages,
       GatewayIntentBits.MessageContent,
     ],
+    // 受け取ったメッセージを discord.js に保持させない。既定ではチャンネルごとに 200 件を本文ごと保持し、
+    // pixiv の URL の無いメッセージの本文も残る。MessageCreate は保持しなくても届く。
+    makeCache: Options.cacheWithLimits({ ...Options.DefaultMakeCacheSettings, MessageManager: 0 }),
   });
   const queue = new WorkQueue(CONCURRENCY, MAX_WAITING);
   const rate = new UserRateLimit(USER_LIMIT, USER_WINDOW_MS);
   const dedupe = new ChannelDedupe(DEDUPE_WINDOW_MS);
+  setInterval(() => {
+    rate.sweep();
+    dedupe.sweep();
+  }, SWEEP_INTERVAL_MS).unref();
 
   async function handleMessage(message: Message): Promise<void> {
     // bot、webhook、システムのメッセージと DM には応えない。DM は年齢制限を付けられないため。
@@ -89,8 +105,15 @@ export function createClient(deps: BotDeps): Client {
       !perms.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory, send])
     )
       return;
+    // ロックされたスレッドには、スレッドの管理の権限が無いと送れない。
+    if (
+      channel.isThread() &&
+      channel.locked === true &&
+      !perms.has(PermissionFlagsBits.ManageThreads)
+    )
+      return;
     const ctx = {
-      ageRestricted: isAgeRestricted(channel),
+      ageRestricted: () => isAgeRestricted(channel),
       canAttach: perms.has(PermissionFlagsBits.AttachFiles),
       posterId: message.author.id,
     };
@@ -103,12 +126,12 @@ export function createClient(deps: BotDeps): Client {
         continue;
       }
       let sent = false;
-      // 作品の順に返信が並ぶよう、1 つのメッセージの作品は順に処理する。
-      // eslint-disable-next-line no-await-in-loop
-      const accepted = await queue.run(async () => {
-        const payload = await buildReply(ref, deps.loader, ctx, deps.fetchImage);
-        if (payload === null) return;
-        try {
+      try {
+        // 作品の順に返信が並ぶよう、1 つのメッセージの作品は順に処理する。
+        // eslint-disable-next-line no-await-in-loop
+        const accepted = await queue.run(async () => {
+          const payload = await buildReply(ref, deps.loader, ctx, deps.fetchImage);
+          if (payload === null) return;
           await message.reply({
             components: payload.components,
             files: payload.files.map((f) => ({ attachment: Buffer.from(f.data), name: f.name })),
@@ -116,13 +139,15 @@ export function createClient(deps: BotDeps): Client {
             allowedMentions: NO_MENTIONS,
           });
           sent = true;
-        } catch (error) {
-          console.warn(`作品 ${ref.id} への返信を送れない (${errorName(error)})`);
-        }
-      });
-      if (!accepted) console.warn(`作品 ${ref.id} に応えない: 待ち行列があふれた`);
-      if (sent) answered += 1;
-      else dedupe.release(channel.id, ref.id);
+        });
+        if (!accepted) console.warn(`作品 ${ref.id} に応えない: 待ち行列があふれた`);
+      } catch (error) {
+        // 1 作品の失敗で、同じメッセージの残りの作品を諦めない。
+        console.warn(`作品 ${ref.id} に返信できない (${errorName(error)})`);
+      } finally {
+        if (sent) answered += 1;
+        else dedupe.release(channel.id, ref.id);
+      }
     }
 
     // pixiv 自身の埋め込みは 1 枚目を切り抜いて出し、bot の返信と重なる。

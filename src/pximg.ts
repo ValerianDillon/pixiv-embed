@@ -65,10 +65,8 @@ export async function fetchImage(path: string, maxBytes: number): Promise<Fetche
   try {
     for await (const chunk of res.body) {
       size += chunk.byteLength;
-      if (size > maxBytes) {
-        await cancelBody(res);
-        return null;
-      }
+      // ループを抜けると、ReadableStream の非同期の iterator が本文を取り消すので、残りは読まない。
+      if (size > maxBytes) return null;
       chunks.push(chunk);
     }
   } catch {
