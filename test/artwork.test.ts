@@ -43,6 +43,35 @@ describe("作品情報の保存", () => {
     expect(count).toEqual({ illust: 2, pages: 2 });
   });
 
+  test("同じ作品を並行して求められたら取得を共有し、先に始めた取得が新しい年齢区分を上書きしない", async () => {
+    let rating = 0;
+    const pagesGate = Promise.withResolvers<void>();
+    const count = { illust: 0 };
+    const fetchers: Fetchers = {
+      fetchIllust: async () => {
+        count.illust += 1;
+        return { ok: true, body: { ...tall, xRestrict: rating } };
+      },
+      fetchPages: async () => {
+        await pagesGate.promise;
+        return gotPages();
+      },
+    };
+    const loader = createArtworkLoader([], fetchers);
+    const first = loader.load("900000003");
+    await Bun.sleep(0);
+    // 最初の取得がページの一覧を待つあいだに、作者が年齢区分を変える。
+    rating = 1;
+    const second = loader.load("900000003");
+    pagesGate.resolve();
+    expect((await first)?.illust.xRestrict).toBe(0);
+    expect((await second)?.illust.xRestrict).toBe(0);
+    expect(count.illust).toBe(1);
+    // 共有した取得の結果だけが保存されている。
+    expect((await loader.load("900000003"))?.illust.xRestrict).toBe(0);
+    expect(count.illust).toBe(1);
+  });
+
   test("1 枚の作品はページの一覧を取らない", async () => {
     const { fetchers, count } = fakeFetchers(() => ({ ok: true, body: ugoira }));
     expect(await createArtworkLoader([], fetchers).load("900000001")).toEqual({

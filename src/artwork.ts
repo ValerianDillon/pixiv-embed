@@ -41,24 +41,35 @@ export function createArtworkLoader(
   now: () => number = Date.now,
 ): ArtworkLoader {
   const artworks = new TtlCache<Artwork>(TTL_MS, MAX_ENTRIES, now);
+  // 同じ作品を並行して求められたら、取得中のものを共有する。別々に取ると、先に始めた取得が後から終わり、その間に
+  // 保存された新しい年齢区分を古い値で上書きして、期限も新しく始めうるため。
+  const inflight = new Map<string, Promise<Artwork | null>>();
+
+  async function fetchArtwork(id: string): Promise<Artwork | null> {
+    const illust = await fetchers.fetchIllust(id, sessions);
+    if (!illust.ok || illust.body.restrict !== 0) return null;
+    let complete = illust.partial !== true;
+    let pages: PageBody[] | null = null;
+    // ページの一覧が取れなくても 1 枚目だけで返信は作れる。
+    if (illust.body.pageCount > 1) {
+      const result = await fetchers.fetchPages(id, illust.body.pageCount, sessions);
+      if (result.ok) pages = result.body;
+      complete &&= result.ok && result.partial !== true;
+    }
+    const artwork = { illust: illust.body, pages };
+    if (complete) artworks.set(id, artwork);
+    return artwork;
+  }
 
   return {
     async load(id) {
       const hit = artworks.get(id);
       if (hit !== undefined) return hit;
-      const illust = await fetchers.fetchIllust(id, sessions);
-      if (!illust.ok || illust.body.restrict !== 0) return null;
-      let complete = illust.partial !== true;
-      let pages: PageBody[] | null = null;
-      // ページの一覧が取れなくても 1 枚目だけで返信は作れる。
-      if (illust.body.pageCount > 1) {
-        const result = await fetchers.fetchPages(id, illust.body.pageCount, sessions);
-        if (result.ok) pages = result.body;
-        complete &&= result.ok && result.partial !== true;
-      }
-      const artwork = { illust: illust.body, pages };
-      if (complete) artworks.set(id, artwork);
-      return artwork;
+      const running = inflight.get(id);
+      if (running !== undefined) return running;
+      const fetching = fetchArtwork(id).finally(() => inflight.delete(id));
+      inflight.set(id, fetching);
+      return fetching;
     },
   };
 }

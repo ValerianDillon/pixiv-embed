@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test";
 
-import type { Client, RateLimitData, REST, RESTOptions } from "discord.js";
+import type {
+  APIMessageTopLevelComponent,
+  Client,
+  RateLimitData,
+  REST,
+  RESTOptions,
+} from "discord.js";
 import { ComponentType, Message, MessageFlags } from "discord.js";
 
 import {
@@ -149,11 +155,14 @@ describe("postReply", () => {
 
   test("コンポーネントと画像を multipart で送り、画像は Media Gallery から指せる名前で添付する", async () => {
     const { client, bodies } = clientOf(200);
-    const components = [{ type: ComponentType.TextDisplay, content: "作品" }] as const;
+    const components: APIMessageTopLevelComponent[] = [
+      { type: ComponentType.TextDisplay, content: "作品" },
+      { type: ComponentType.MediaGallery, items: [{ media: { url: "attachment://1_p0.jpg" } }] },
+    ];
     await postReply(
       messageOf(client),
       replyOptions({
-        components: [...components],
+        components,
         files: [{ name: "1_p0.jpg", data: new Uint8Array([1, 2, 3]) }],
       }),
     );
@@ -162,7 +171,11 @@ describe("postReply", () => {
     const json = form.get("payload_json");
     if (typeof json !== "string") throw new Error("本文を送っていない");
     expect(JSON.parse(json)).toMatchObject({
-      components: [{ type: ComponentType.TextDisplay, content: "作品" }],
+      components: [
+        { type: ComponentType.TextDisplay, content: "作品" },
+        // Components V2 では、コンポーネントから指されない添付は表示されない。
+        { type: ComponentType.MediaGallery, items: [{ media: { url: "attachment://1_p0.jpg" } }] },
+      ],
       attachments: [{ id: "0" }],
     });
     const file = form.get("files[0]");
