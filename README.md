@@ -68,6 +68,7 @@ Discord の Developer Terms は、アプリが扱うデータを説明するプ�
 ### 動かす
 
 コンテナイメージは GitHub Release ごとに `ghcr.io/valeriandillon/pixiv-embed` に公開する。
+GHCR は最初に公開した package を private で作るので、持ち主が package の設定で public にするまでは、pull に package を読める資格情報が要る。
 
 ```bash
 docker run -d --name pixiv-embed \

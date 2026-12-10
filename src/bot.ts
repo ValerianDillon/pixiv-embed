@@ -1,6 +1,13 @@
 // Discord の Gateway からメッセージを受け、pixiv の作品 URL に返信する。
 
-import type { ButtonInteraction, GuildMember, Message, REST, User } from "discord.js";
+import type {
+  ButtonInteraction,
+  GuildMember,
+  Message,
+  RateLimitData,
+  REST,
+  User,
+} from "discord.js";
 import {
   ChannelType,
   Client,
@@ -40,6 +47,15 @@ const THREAD_TYPES: ReadonlySet<unknown> = new Set([
   ChannelType.PrivateThread,
   ChannelType.AnnouncementThread,
 ]);
+
+// これより長く待たせる Discord の送信の制限は、待たずに失敗させる。
+const MAX_RATE_LIMIT_WAIT_MS = 5000;
+
+// 待ち時間は、前もって分かる制限では timeToReset に、429 の応答では retryAfter (Retry-After) に入る。
+// 429 の応答の timeToReset は X-RateLimit-Reset から求めるので、その header が無いと 0 に近くなる。
+export function rejectLongRateLimit(data: RateLimitData): boolean {
+  return Math.max(data.timeToReset, data.retryAfter) > MAX_RATE_LIMIT_WAIT_MS;
+}
 
 // 年齢制限の読み取り (スレッドでは親のチャンネルを含めて) の締め切り。
 const AGE_CHECK_TIMEOUT_MS = 5000;
@@ -135,6 +151,9 @@ export function createClient(deps: BotDeps): Client {
     // MessageCreate は保持しなくても届く。bot 自身のメンバーは、チャンネルの権限を求めるのに要るので残す。
     // 送り直した要求を Discord が同じ返信と見分けられるよう、返信ごとに nonce を付けて、重複を受け付けないようにさせる。
     enforceNonce: true,
+    // Discord の送信の制限で長く待たされる要求は、待たずに失敗させる。待つあいだ作業の枠を持ち続け、
+    // 1 つのチャンネルの制限でほかのチャンネルへの返信まで止めるため。失敗した返信は送らないだけである。
+    rest: { rejectOnRateLimit: rejectLongRateLimit },
     makeCache: Options.cacheWithLimits({
       ...Options.DefaultMakeCacheSettings,
       MessageManager: 0,

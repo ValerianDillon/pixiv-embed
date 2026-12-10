@@ -34,6 +34,13 @@ describe("extractLinks", () => {
     }
   });
 
+  test("https の無い Discord の招待リンクも、ほかのリンクとして数える", () => {
+    expect(extractLinks("https://www.pixiv.net/artworks/1 discord.gg/abc")).toEqual({
+      artworks: [{ id: "1", page: null }],
+      hasOtherLinks: true,
+    });
+  });
+
   test("ドメインが ASCII でない URL も、ほかのリンクとして数える", () => {
     expect(extractLinks("https://www.pixiv.net/artworks/1 https://例え.jp/記事")).toEqual({
       artworks: [{ id: "1", page: null }],

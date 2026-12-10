@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 
-import type { REST } from "discord.js";
+import type { RateLimitData, REST } from "discord.js";
 
-import { fetchAgeRestricted } from "../src/bot";
+import { fetchAgeRestricted, rejectLongRateLimit } from "../src/bot";
 
 // Discord の API の応答を path ごとに返し、求められた path を記録する偽物。
 function restOf(responses: Record<string, unknown>) {
@@ -90,5 +90,20 @@ describe("fetchAgeRestricted", () => {
     const { rest } = restOf({ "/channels/t1": { type: 11, parent_id: "gone" } });
     expect(await fetchAgeRestricted(rest, "missing")).toBe(false);
     expect(await fetchAgeRestricted(rest, "t1")).toBe(false);
+  });
+});
+
+// 送信の制限の情報のうち、判定に使う待ち時間だけを持つ値。
+const rateLimit = (timeToReset: number, retryAfter = 0) =>
+  ({ timeToReset, retryAfter }) as RateLimitData;
+
+describe("rejectLongRateLimit", () => {
+  test("5 秒を超えて待たせる送信の制限だけを、待たずに失敗させる", () => {
+    expect(rejectLongRateLimit(rateLimit(5000))).toBe(false);
+    expect(rejectLongRateLimit(rateLimit(5001))).toBe(true);
+    expect(rejectLongRateLimit(rateLimit(65_000))).toBe(true);
+    // 429 の応答では、待ち時間は Retry-After から求めた retryAfter に入る。
+    expect(rejectLongRateLimit(rateLimit(50, 65_050))).toBe(true);
+    expect(rejectLongRateLimit(rateLimit(50, 1050))).toBe(false);
   });
 });
