@@ -4,7 +4,7 @@ import type {
   ButtonInteraction,
   GuildMember,
   Message,
-  RateLimitData,
+  MessageReplyOptions,
   REST,
   User,
 } from "discord.js";
@@ -14,6 +14,7 @@ import {
   Events,
   GatewayIntentBits,
   MessageFlags,
+  MessagePayload,
   Options,
   PermissionFlagsBits,
   Routes,
@@ -22,7 +23,7 @@ import {
 import type { ArtworkLoader } from "./artwork";
 import { ChannelDedupe, UserRateLimit, WorkQueue } from "./limits";
 import { DELETE_BUTTON_PREFIX } from "./render";
-import type { ImageFetcher } from "./responder";
+import type { ImageFetcher, ReplyPayload } from "./responder";
 import { buildReply } from "./responder";
 import { extractLinks } from "./urls";
 
@@ -47,15 +48,6 @@ const THREAD_TYPES: ReadonlySet<unknown> = new Set([
   ChannelType.PrivateThread,
   ChannelType.AnnouncementThread,
 ]);
-
-// これより長く待たせる Discord の送信の制限は、待たずに失敗させる。
-const MAX_RATE_LIMIT_WAIT_MS = 5000;
-
-// 待ち時間は、前もって分かる制限では timeToReset に、429 の応答では retryAfter (Retry-After) に入る。
-// 429 の応答の timeToReset は X-RateLimit-Reset から求めるので、その header が無いと 0 に近くなる。
-export function rejectLongRateLimit(data: RateLimitData): boolean {
-  return Math.max(data.timeToReset, data.retryAfter) > MAX_RATE_LIMIT_WAIT_MS;
-}
 
 // 年齢制限の読み取り (スレッドでは親のチャンネルを含めて) の締め切り。
 const AGE_CHECK_TIMEOUT_MS = 5000;
@@ -96,6 +88,48 @@ export async function fetchAgeRestricted(
   } catch {
     return false;
   }
+}
+
+export function replyOptions(payload: ReplyPayload): MessageReplyOptions {
+  return {
+    components: payload.components,
+    // 複製せずに、取った画像の領域をそのまま渡す。
+    files: payload.files.map((f) => ({
+      attachment: Buffer.from(f.data.buffer, f.data.byteOffset, f.data.byteLength),
+      name: f.name,
+    })),
+    flags: MessageFlags.IsComponentsV2,
+    allowedMentions: NO_MENTIONS,
+  };
+}
+
+// 返信 1 件の送信 (送信の制限の待ちと送り直しを含む) の締め切り。画像を合わせて 8 MiB 近く送るのに足りる長さにする。
+const SEND_TIMEOUT_MS = 20_000;
+
+// 返信を送る。message.reply は signal を受け取らず、discord.js の REST は 429 の後の待ちと送り直しを回数の上限なく
+// 続けるので、送信の制限を受けたチャンネルへの返信が作業の枠を持ち続け、ほかのチャンネルへの返信まで止める。
+// そこで message.reply と同じ本文を作って REST に signal と一緒に渡し、締め切りで見切る。締め切りの後の送り直しは、
+// signal が止めた fetch として、送らずに失敗する。
+// 待ちごとに長さで失敗させる rejectOnRateLimit は使わない。短い待ちが続く場合を止められず、
+// 失敗させた制限の待ちを discord.js が記録しないので、同じチャンネルへの次の送信がすぐにまた制限を受けるため。
+export async function postReply(
+  message: Message,
+  options: MessageReplyOptions,
+  timeoutMs: number = SEND_TIMEOUT_MS,
+): Promise<void> {
+  const payload = MessagePayload.create(message, options, {
+    reply: { messageReference: message, failIfNotExists: message.client.options.failIfNotExists },
+  });
+  const { body, files } = await payload.resolveBody().resolveFiles();
+  const signal = AbortSignal.timeout(timeoutMs);
+  await withDeadline(
+    message.client.rest.post(Routes.channelMessages(message.channelId), {
+      body,
+      files: files ?? undefined,
+      signal,
+    }),
+    signal,
+  );
 }
 
 function errorName(error: unknown): string {
@@ -151,9 +185,6 @@ export function createClient(deps: BotDeps): Client {
     // MessageCreate は保持しなくても届く。bot 自身のメンバーは、チャンネルの権限を求めるのに要るので残す。
     // 送り直した要求を Discord が同じ返信と見分けられるよう、返信ごとに nonce を付けて、重複を受け付けないようにさせる。
     enforceNonce: true,
-    // Discord の送信の制限で長く待たされる要求は、待たずに失敗させる。待つあいだ作業の枠を持ち続け、
-    // 1 つのチャンネルの制限でほかのチャンネルへの返信まで止めるため。失敗した返信は送らないだけである。
-    rest: { rejectOnRateLimit: rejectLongRateLimit },
     makeCache: Options.cacheWithLimits({
       ...Options.DefaultMakeCacheSettings,
       MessageManager: 0,
@@ -225,16 +256,7 @@ export function createClient(deps: BotDeps): Client {
         const accepted = await queue.run(async () => {
           const payload = await buildReply(ref, deps.loader, ctx, deps.fetchImage);
           if (payload === null) return;
-          await message.reply({
-            components: payload.components,
-            // 複製せずに、取った画像の領域をそのまま渡す。
-            files: payload.files.map((f) => ({
-              attachment: Buffer.from(f.data.buffer, f.data.byteOffset, f.data.byteLength),
-              name: f.name,
-            })),
-            flags: MessageFlags.IsComponentsV2,
-            allowedMentions: NO_MENTIONS,
-          });
+          await postReply(message, replyOptions(payload));
           sent = true;
         });
         if (!accepted) console.warn(`作品 ${ref.id} に応えない: 待ち行列があふれた`);

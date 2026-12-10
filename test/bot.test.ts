@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 
-import type { RateLimitData, REST } from "discord.js";
+import type { REST, RESTOptions } from "discord.js";
+import { Client, Message, MessageFlags } from "discord.js";
 
-import { fetchAgeRestricted, rejectLongRateLimit } from "../src/bot";
+import { fetchAgeRestricted, postReply, replyOptions } from "../src/bot";
 
 // Discord の API の応答を path ごとに返し、求められた path を記録する偽物。
 function restOf(responses: Record<string, unknown>) {
@@ -93,17 +94,70 @@ describe("fetchAgeRestricted", () => {
   });
 });
 
-// 送信の制限の情報のうち、判定に使う待ち時間だけを持つ値。
-const rateLimit = (timeToReset: number, retryAfter = 0) =>
-  ({ timeToReset, retryAfter }) as RateLimitData;
+// 送った要求の本文を記録し、どの要求にも status の応答を返す、Discord の API の偽物を持つ client。
+// 本物の fetch と同じく、止められた signal の要求は送らずに失敗させる。
+function clientOf(status: number, headers: Record<string, string> = {}) {
+  const bodies: unknown[] = [];
+  const client = new Client({
+    intents: [],
+    enforceNonce: true,
+    rest: {
+      makeRequest: async (_url, init) => {
+        if (init.signal?.aborted === true) throw new DOMException("aborted", "AbortError");
+        bodies.push(typeof init.body === "string" ? JSON.parse(init.body) : init.body);
+        return new Response(JSON.stringify({ id: "99", retry_after: 1, global: false }), {
+          status,
+          headers: { "Content-Type": "application/json", ...headers },
+        }) as unknown as Awaited<ReturnType<NonNullable<RESTOptions["makeRequest"]>>>;
+      },
+    },
+  });
+  client.rest.setToken("token");
+  return { client, bodies };
+}
 
-describe("rejectLongRateLimit", () => {
-  test("5 秒を超えて待たせる送信の制限だけを、待たずに失敗させる", () => {
-    expect(rejectLongRateLimit(rateLimit(5000))).toBe(false);
-    expect(rejectLongRateLimit(rateLimit(5001))).toBe(true);
-    expect(rejectLongRateLimit(rateLimit(65_000))).toBe(true);
-    // 429 の応答では、待ち時間は Retry-After から求めた retryAfter に入る。
-    expect(rejectLongRateLimit(rateLimit(50, 65_050))).toBe(true);
-    expect(rejectLongRateLimit(rateLimit(50, 1050))).toBe(false);
+function messageOf(client: Client): Message {
+  // @ts-expect-error discord.js は Message の constructor を公開の API にしていない
+  return new Message(client, {
+    id: "11",
+    channel_id: "22",
+    author: { id: "33", username: "poster", discriminator: "0" },
+    content: "https://www.pixiv.net/artworks/1",
+    timestamp: new Date(0).toISOString(),
+    attachments: [],
+    embeds: [],
+    mentions: [],
+    mention_roles: [],
+    type: 0,
+  });
+}
+
+describe("postReply", () => {
+  test("元のメッセージへの返信として、メンションの通知を止め、nonce を付けて送る", async () => {
+    const { client, bodies } = clientOf(200);
+    await postReply(messageOf(client), replyOptions({ components: [], files: [] }));
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).toMatchObject({
+      allowed_mentions: { parse: [], replied_user: false },
+      message_reference: { message_id: "11" },
+      flags: MessageFlags.IsComponentsV2,
+      enforce_nonce: true,
+    });
+    expect(bodies[0]).toHaveProperty("nonce");
+  });
+
+  test("送信の制限による待ちと送り直しが続いても、締め切りで見切り、その後は送り直さない", async () => {
+    const { client, bodies } = clientOf(429, { "Retry-After": "1" });
+    const started = performance.now();
+    const error = await postReply(
+      messageOf(client),
+      replyOptions({ components: [], files: [] }),
+      200,
+    ).catch((caught: unknown) => caught);
+    expect(performance.now() - started).toBeLessThan(900);
+    expect(error).toMatchObject({ name: "TimeoutError" });
+    // discord.js が 1 秒待った後の送り直しは、止められた signal で送らずに終わる。
+    await Bun.sleep(1500);
+    expect(bodies).toHaveLength(1);
   });
 });

@@ -86,7 +86,7 @@ describe("fetchImage", () => {
   });
 
   test("上限を超える画像は、Content-Length が無くても、超えた時点で読むのをやめて捨てる", async () => {
-    // 600 バイトずつ 5 回まで返す本文。読まれた回数と、取り消されたかを記録する。
+    // 600 バイトずつ 5 回まで返す本文で、n 回目の塊はすべて n のバイトにする。読まれた回数と、取り消されたかを記録する。
     let pulls = 0;
     let cancelled = false;
     stub.routes[`https://i.pximg.net/${IMG_PATH}`] = () => {
@@ -98,7 +98,7 @@ describe("fetchImage", () => {
             pull(controller) {
               pulls += 1;
               if (pulls > 5) controller.close();
-              else controller.enqueue(new Uint8Array(600));
+              else controller.enqueue(new Uint8Array(600).fill(pulls));
             },
             cancel() {
               cancelled = true;
@@ -112,7 +112,10 @@ describe("fetchImage", () => {
     expect(await fetchImage(IMG_PATH, 1000)).toBeNull();
     expect(pulls).toBe(2);
     expect(cancelled).toBe(true);
-    expect((await fetchImage(IMG_PATH, 3000))?.data.byteLength).toBe(3000);
+    const whole = await fetchImage(IMG_PATH, 3000);
+    expect(whole?.data.byteLength).toBe(3000);
+    // 塊が読んだ順に並ぶ。
+    expect([0, 599, 600, 1799, 2400, 2999].map((i) => whole?.data[i])).toEqual([1, 1, 2, 3, 5, 5]);
     expect(cancelled).toBe(false);
   });
 
