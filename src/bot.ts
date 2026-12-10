@@ -5,6 +5,7 @@ import type {
   GuildMember,
   Message,
   MessageReplyOptions,
+  RateLimitData,
   REST,
   User,
 } from "discord.js";
@@ -105,13 +106,21 @@ export function replyOptions(payload: ReplyPayload): MessageReplyOptions {
 
 // 返信 1 件の送信 (送信の制限の待ちと送り直しを含む) の締め切り。画像を合わせて 8 MiB 近く送るのに足りる長さにする。
 const SEND_TIMEOUT_MS = 20_000;
+// これより長く待たせる Discord の送信の制限は、待たずに失敗させる。
+const MAX_RATE_LIMIT_WAIT_MS = 5000;
+
+// 送信の制限の 1 回の待ちが長いときは、待たずに失敗させる。discord.js の REST は待つあいだ、送る画像を持ち続けるため。
+// 待ち時間は retryAfter で見る。429 の応答の timeToReset は、まだ余裕のあるルートの制限の残り時間であることがある。
+export function rejectLongRateLimit(data: RateLimitData): boolean {
+  return data.retryAfter > MAX_RATE_LIMIT_WAIT_MS;
+}
 
 // 返信を送る。message.reply は signal を受け取らず、discord.js の REST は 429 の後の待ちと送り直しを回数の上限なく
 // 続けるので、送信の制限を受けたチャンネルへの返信が作業の枠を持ち続け、ほかのチャンネルへの返信まで止める。
-// そこで message.reply と同じ本文を作って REST に signal と一緒に渡し、締め切りで見切る。締め切りの後の送り直しは、
-// signal が止めた fetch として、送らずに失敗する。
-// 待ちごとに長さで失敗させる rejectOnRateLimit は使わない。短い待ちが続く場合を止められず、
-// 失敗させた制限の待ちを discord.js が記録しないので、同じチャンネルへの次の送信がすぐにまた制限を受けるため。
+// そこで message.reply と同じ本文を作り、REST に締め切りの signal と一緒に渡す。締め切りの後の送り直しは、signal が
+// 止めた fetch として送らずに失敗する。
+// 返信が作業の枠を持つのは、REST の要求が終わるまで (締め切りと、5 秒以下の待ち 1 回まで) とする。締め切りで枠だけを
+// 空けると、REST が待ちのあいだ画像を持ち続け、枠の数を超えて画像がメモリに残るため。
 export async function postReply(
   message: Message,
   options: MessageReplyOptions,
@@ -121,15 +130,11 @@ export async function postReply(
     reply: { messageReference: message, failIfNotExists: message.client.options.failIfNotExists },
   });
   const { body, files } = await payload.resolveBody().resolveFiles();
-  const signal = AbortSignal.timeout(timeoutMs);
-  await withDeadline(
-    message.client.rest.post(Routes.channelMessages(message.channelId), {
-      body,
-      files: files ?? undefined,
-      signal,
-    }),
-    signal,
-  );
+  await message.client.rest.post(Routes.channelMessages(message.channelId), {
+    body,
+    files: files ?? undefined,
+    signal: AbortSignal.timeout(timeoutMs),
+  });
 }
 
 function errorName(error: unknown): string {
@@ -185,13 +190,19 @@ export function createClient(deps: BotDeps): Client {
     // MessageCreate は保持しなくても届く。bot 自身のメンバーは、チャンネルの権限を求めるのに要るので残す。
     // 送り直した要求を Discord が同じ返信と見分けられるよう、返信ごとに nonce を付けて、重複を受け付けないようにさせる。
     enforceNonce: true,
+    rest: { rejectOnRateLimit: rejectLongRateLimit },
     makeCache: Options.cacheWithLimits({
       ...Options.DefaultMakeCacheSettings,
       MessageManager: 0,
-      UserManager: { maxSize: 0, keepOverLimit: (user: User) => user.id === user.client.user.id },
+      // 接続する前は client.user が null なので、比べずに保持しない。
+      UserManager: {
+        maxSize: 0,
+        keepOverLimit: (user: User) => user.id === (user.client.user as User | null)?.id,
+      },
       GuildMemberManager: {
         maxSize: 0,
-        keepOverLimit: (member: GuildMember) => member.id === member.client.user.id,
+        keepOverLimit: (member: GuildMember) =>
+          member.id === (member.client.user as User | null)?.id,
       },
       // サーバに入ったときに届く、通話の参加者、スレッドの参加者、イベントの作成者なども、bot は使わないので保持しない。
       VoiceStateManager: 0,

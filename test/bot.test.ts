@@ -1,9 +1,15 @@
 import { describe, expect, test } from "bun:test";
 
-import type { REST, RESTOptions } from "discord.js";
-import { Client, Message, MessageFlags } from "discord.js";
+import type { Client, RateLimitData, REST, RESTOptions } from "discord.js";
+import { Message, MessageFlags } from "discord.js";
 
-import { fetchAgeRestricted, postReply, replyOptions } from "../src/bot";
+import {
+  createClient,
+  fetchAgeRestricted,
+  postReply,
+  rejectLongRateLimit,
+  replyOptions,
+} from "../src/bot";
 
 // Discord の API の応答を path ごとに返し、求められた path を記録する偽物。
 function restOf(responses: Record<string, unknown>) {
@@ -94,24 +100,19 @@ describe("fetchAgeRestricted", () => {
   });
 });
 
-// 送った要求の本文を記録し、どの要求にも status の応答を返す、Discord の API の偽物を持つ client。
-// 本物の fetch と同じく、止められた signal の要求は送らずに失敗させる。
+// bot と同じ設定の client の、Discord の API を偽物に替える。偽物は送った要求の本文を記録し、どの要求にも status の
+// 応答を返す。本物の fetch と同じく、止められた signal の要求は送らずに失敗させる。
 function clientOf(status: number, headers: Record<string, string> = {}) {
   const bodies: unknown[] = [];
-  const client = new Client({
-    intents: [],
-    enforceNonce: true,
-    rest: {
-      makeRequest: async (_url, init) => {
-        if (init.signal?.aborted === true) throw new DOMException("aborted", "AbortError");
-        bodies.push(typeof init.body === "string" ? JSON.parse(init.body) : init.body);
-        return new Response(JSON.stringify({ id: "99", retry_after: 1, global: false }), {
-          status,
-          headers: { "Content-Type": "application/json", ...headers },
-        }) as unknown as Awaited<ReturnType<NonNullable<RESTOptions["makeRequest"]>>>;
-      },
-    },
-  });
+  const client = createClient({ loader: { load: async () => null } });
+  client.rest.options.makeRequest = async (_url, init) => {
+    if (init.signal?.aborted === true) throw new DOMException("aborted", "AbortError");
+    bodies.push(typeof init.body === "string" ? JSON.parse(init.body) : init.body);
+    return new Response(JSON.stringify({ id: "99", retry_after: 1, global: false }), {
+      status,
+      headers: { "Content-Type": "application/json", ...headers },
+    }) as unknown as Awaited<ReturnType<RESTOptions["makeRequest"]>>;
+  };
   client.rest.setToken("token");
   return { client, bodies };
 }
@@ -146,18 +147,46 @@ describe("postReply", () => {
     expect(bodies[0]).toHaveProperty("nonce");
   });
 
-  test("送信の制限による待ちと送り直しが続いても、締め切りで見切り、その後は送り直さない", async () => {
-    const { client, bodies } = clientOf(429, { "Retry-After": "1" });
+  test("短い送信の制限による待ちと送り直しが続いても、締め切りで見切り、その後は送り直さない", async () => {
+    const { client, bodies } = clientOf(429, { "Retry-After": "0.1" });
     const started = performance.now();
     const error = await postReply(
       messageOf(client),
       replyOptions({ components: [], files: [] }),
-      200,
+      350,
     ).catch((caught: unknown) => caught);
-    expect(performance.now() - started).toBeLessThan(900);
-    expect(error).toMatchObject({ name: "TimeoutError" });
-    // discord.js が 1 秒待った後の送り直しは、止められた signal で送らずに終わる。
-    await Bun.sleep(1500);
+    // 締め切りの後、待ちの 1 回分で終わる。
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(error).toMatchObject({ name: "AbortError" });
+    // 締め切りの前に送り直しを重ねても、締め切りは延びない。
+    expect(bodies.length).toBeGreaterThanOrEqual(2);
+    const sent = bodies.length;
+    await Bun.sleep(500);
+    expect(bodies).toHaveLength(sent);
+  });
+
+  test("5 秒を超えて待たせる送信の制限は、待たずに失敗させる", async () => {
+    const { client, bodies } = clientOf(429, { "Retry-After": "65" });
+    const started = performance.now();
+    const error = await postReply(
+      messageOf(client),
+      replyOptions({ components: [], files: [] }),
+    ).catch((caught: unknown) => caught);
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(error).toMatchObject({ name: expect.stringContaining("RateLimitError") });
     expect(bodies).toHaveLength(1);
+  });
+});
+
+// 送信の制限の情報のうち、判定に使う待ち時間だけを持つ値。
+const rateLimit = (retryAfter: number, timeToReset = retryAfter) =>
+  ({ retryAfter, timeToReset }) as RateLimitData;
+
+describe("rejectLongRateLimit", () => {
+  test("1 回の待ちが 5 秒を超える送信の制限だけを、待たずに失敗させる", () => {
+    expect(rejectLongRateLimit(rateLimit(5000))).toBe(false);
+    expect(rejectLongRateLimit(rateLimit(5001))).toBe(true);
+    // 429 の応答の timeToReset は、まだ余裕のあるルートの残り時間であることがあるので見ない。
+    expect(rejectLongRateLimit(rateLimit(1000, 64_570))).toBe(false);
   });
 });
