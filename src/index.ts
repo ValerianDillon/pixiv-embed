@@ -3,7 +3,7 @@
 import { Events } from "discord.js";
 
 import { createArtworkLoader } from "./artwork";
-import { createClient } from "./bot";
+import { createClient, onUnauthorized } from "./bot";
 import { parseSessions } from "./pixiv";
 
 const token = process.env.DISCORD_TOKEN;
@@ -21,6 +21,11 @@ const client = createClient({ loader: createArtworkLoader(sessions) });
 // 終了して、動かしている環境に起動し直させる (起動し直しても直らない設定の誤りは、繰り返す終了として見える)。
 client.on(Events.ShardDisconnect, (event) => {
   console.error(`Discord との接続が切れ、再接続しない (close code ${event.code})`);
+  process.exit(1);
+});
+
+onUnauthorized(client, () => {
+  console.error("Discord の API がトークンを受け付けなくなった");
   process.exit(1);
 });
 

@@ -12,6 +12,7 @@ import { ComponentType, Message, MessageFlags } from "discord.js";
 import {
   createClient,
   fetchAgeRestricted,
+  onUnauthorized,
   postReply,
   rejectLongRateLimit,
   replyOptions,
@@ -182,6 +183,23 @@ describe("postReply", () => {
     if (!(file instanceof Blob)) throw new Error("画像を添付していない");
     expect(file.name).toBe("1_p0.jpg");
     expect([...(await file.bytes())]).toEqual([1, 2, 3]);
+  });
+
+  test("Discord の API が 401 を返したら知らせる", async () => {
+    const { client } = clientOf(401);
+    let unauthorized = 0;
+    onUnauthorized(client, () => {
+      unauthorized += 1;
+    });
+    const error = await postReply(
+      messageOf(client),
+      replyOptions({ components: [], files: [] }),
+    ).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ status: 401 });
+    expect(unauthorized).toBe(1);
+    // トークンを付けない要求の 401 では、discord.js はトークンを消さないので知らせない。
+    await client.rest.post("/interactions/1/token/callback", { auth: false }).catch(() => {});
+    expect(unauthorized).toBe(1);
   });
 
   test("短い送信の制限による待ちと送り直しが続いても、締め切りで見切り、その後は送り直さない", async () => {

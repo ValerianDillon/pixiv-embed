@@ -18,6 +18,7 @@ import {
   MessagePayload,
   Options,
   PermissionFlagsBits,
+  RESTEvents,
   Routes,
 } from "discord.js";
 
@@ -135,6 +136,18 @@ export async function postReply(
     body,
     files: files ?? undefined,
     signal: AbortSignal.timeout(timeoutMs),
+  });
+}
+
+// Discord の API が 401 を返すと、discord.js は REST のトークンを消し、以後の要求をすべて送らずに失敗させる。
+// Gateway は接続したままで client.isReady() も true のままなので、/health では分からない。401 を受けたら handler を呼び、
+// 呼び出し側が終了して、動かしている環境に起動し直させる。
+export function onUnauthorized(client: Client, handler: () => void): void {
+  client.rest.on(RESTEvents.Response, (request, response) => {
+    // 応答は複製して渡されるので、読まない本文を捨てる。
+    if (response.body instanceof ReadableStream) void response.body.cancel();
+    // トークンを付けない要求 (interaction への応答) の 401 では、discord.js はトークンを消さない。
+    if (response.status === 401 && request.data.auth === true) handler();
   });
 }
 
