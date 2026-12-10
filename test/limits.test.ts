@@ -86,6 +86,21 @@ describe("UserRateLimit", () => {
     now = 1000;
     expect(limit.take("a")).toBe(true);
   });
+
+  test("断ったときは記録の期限を延ばさず、最後に応えてから窓が過ぎれば掃除で消す", () => {
+    let now = 0;
+    const limit = new UserRateLimit(2, 1000, () => now);
+    const size = () =>
+      (limit as unknown as { hits: { entries: Map<string, unknown> } }).hits.entries.size;
+    limit.take("a");
+    now = 500;
+    limit.take("a");
+    now = 999;
+    expect(limit.take("a")).toBe(false);
+    now = 1500;
+    limit.sweep();
+    expect(size()).toBe(0);
+  });
 });
 
 describe("ChannelDedupe", () => {

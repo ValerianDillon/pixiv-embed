@@ -1,6 +1,12 @@
 // Discord の Gateway からメッセージを受け、pixiv の作品 URL に返信する。
 
-import type { ButtonInteraction, GuildTextBasedChannel, Message } from "discord.js";
+import type {
+  ButtonInteraction,
+  GuildMember,
+  GuildTextBasedChannel,
+  Message,
+  User,
+} from "discord.js";
 import {
   Client,
   Events,
@@ -72,9 +78,18 @@ export function createClient(deps: BotDeps): Client {
       GatewayIntentBits.GuildMessages,
       GatewayIntentBits.MessageContent,
     ],
-    // 受け取ったメッセージを discord.js に保持させない。既定ではチャンネルごとに 200 件を本文ごと保持し、
-    // pixiv の URL の無いメッセージの本文も残る。MessageCreate は保持しなくても届く。
-    makeCache: Options.cacheWithLimits({ ...Options.DefaultMakeCacheSettings, MessageManager: 0 }),
+    // 受け取ったメッセージと、その送り手の利用者とメンバーを discord.js に保持させない。既定ではメッセージを
+    // チャンネルごとに 200 件、送り手を上限なく保持し、pixiv の URL の無いメッセージのものも残る。
+    // MessageCreate は保持しなくても届く。bot 自身のメンバーは、チャンネルの権限を求めるのに要るので残す。
+    makeCache: Options.cacheWithLimits({
+      ...Options.DefaultMakeCacheSettings,
+      MessageManager: 0,
+      UserManager: { maxSize: 0, keepOverLimit: (user: User) => user.id === user.client.user.id },
+      GuildMemberManager: {
+        maxSize: 0,
+        keepOverLimit: (member: GuildMember) => member.id === member.client.user.id,
+      },
+    }),
   });
   const queue = new WorkQueue(CONCURRENCY, MAX_WAITING);
   const rate = new UserRateLimit(USER_LIMIT, USER_WINDOW_MS);

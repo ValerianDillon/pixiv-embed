@@ -7,6 +7,9 @@ import { fixtures } from "./helpers";
 
 const { tall, tallPages, ugoira } = fixtures;
 
+const failedPages = (): FetchResult<PageBody[]> => ({ ok: false, message: "HTTP 500" });
+const gotPages = (): FetchResult<PageBody[]> => ({ ok: true, body: tallPages });
+
 // pixiv への取得を数えるだけの偽物。応答は試験ごとに差し替える。
 function fakeFetchers(
   illust: () => FetchResult<IllustBody>,
@@ -78,37 +81,31 @@ describe("作品情報の保存", () => {
     expect(count).toEqual({ illust: 2, pages: 2 });
   });
 
-  test("ページの一覧が取れなくても作品情報だけで返す", async () => {
-    const { fetchers } = fakeFetchers(
+  test("ページの一覧が取れなくても作品情報だけで返し、どちらも保存しない", async () => {
+    let pages: () => FetchResult<PageBody[]> = failedPages;
+    const { fetchers, count } = fakeFetchers(
       () => ({ ok: true, body: tall }),
-      () => ({ ok: false, message: "HTTP 403" }),
+      () => pages(),
     );
-    expect(await createArtworkLoader([], fetchers).load("900000003")).toEqual({
-      illust: tall,
-      pages: null,
-    });
+    const loader = createArtworkLoader([], fetchers);
+    expect(await loader.load("900000003")).toEqual({ illust: tall, pages: null });
+    // 次は作品情報も取り直し、取り直した作品情報とページの一覧を組にして使う。
+    pages = gotPages;
+    expect(await loader.load("900000003")).toEqual({ illust: tall, pages: tallPages });
+    expect(count).toEqual({ illust: 2, pages: 2 });
   });
 
-  test("保存したページの一覧が今の作品のページ数に足りなければ取り直す", async () => {
-    let illust = { ...tall, pageCount: 1 };
-    let pages = tallPages.slice(0, 1);
-    const { fetchers, count } = fakeFetchers(
+  test("後から取ったページの一覧には、そのとき取った作品情報の年齢区分を使う", async () => {
+    let illust: IllustBody = tall;
+    let pages: () => FetchResult<PageBody[]> = failedPages;
+    const { fetchers } = fakeFetchers(
       () => ({ ok: true, body: illust }),
-      () => ({ ok: true, body: pages }),
+      () => pages(),
     );
-    let now = 0;
-    const loader = createArtworkLoader([], fetchers, () => now);
-    // 1 枚のときは一覧を取らない。2 枚に増えた作品情報を取り直した後は、一覧を取る。
+    const loader = createArtworkLoader([], fetchers);
     await loader.load("900000003");
-    expect(count.pages).toBe(0);
-    illust = { ...tall, pageCount: 2 };
-    now = 10 * 60 * 1000;
-    pages = tallPages.slice(0, 1);
-    await loader.load("900000003");
-    expect(count.pages).toBe(1);
-    // 保存した 1 項目の一覧は 2 枚の作品に足りないので、保存の期限内でも取り直す。
-    pages = tallPages;
-    await loader.load("900000003");
-    expect(count.pages).toBe(2);
+    illust = { ...tall, xRestrict: 1 };
+    pages = gotPages;
+    expect((await loader.load("900000003"))?.illust.xRestrict).toBe(1);
   });
 });

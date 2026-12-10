@@ -55,21 +55,29 @@ describe("fetchImage", () => {
   });
 
   test.each([
-    ["403", () => new Response("", { status: 403, headers: { "Content-Type": "image/jpeg" } })],
+    [
+      "403",
+      403,
+      () => new Response("secret", { status: 403, headers: { "Content-Type": "image/jpeg" } }),
+    ],
     [
       "リダイレクト",
+      302,
       () => new Response(null, { status: 302, headers: { Location: "https://evil.example/" } }),
     ],
-    ["画像でない形式", () => new Response("<html>", { headers: { "Content-Type": "text/html" } })],
-  ])("%s の応答は省き、状態だけをログに出す", async (_name, route) => {
+    [
+      "画像でない形式",
+      200,
+      () => new Response("<html>", { headers: { "Content-Type": "text/html" } }),
+    ],
+  ])("%s の応答は省き、状態だけをログに出す", async (_name, status, route) => {
     stub.routes[`https://i.pximg.net/${IMG_PATH}`] = route;
     let result: unknown;
     const lines = await warningsOf(async () => {
       result = await fetchImage(IMG_PATH, 1024);
     });
     expect(result).toBeNull();
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toStartWith("pixiv の画像を取れない: HTTP ");
+    expect(lines).toEqual([`pixiv の画像を取れない: HTTP ${status}`]);
   });
 
   test("上限を超える画像は、Content-Length が無くても、超えた時点で読むのをやめて捨てる", async () => {
@@ -104,8 +112,21 @@ describe("fetchImage", () => {
   });
 
   test("Content-Length が上限を超えていれば読まずに捨てる", async () => {
+    let pulls = 0;
     stub.routes[`https://i.pximg.net/${IMG_PATH}`] = () =>
-      new Response(JPEG, { headers: { "Content-Type": "image/png", "Content-Length": "5000" } });
+      new Response(
+        new ReadableStream(
+          {
+            pull(controller) {
+              pulls += 1;
+              controller.enqueue(new Uint8Array(600));
+            },
+          },
+          { highWaterMark: 0 },
+        ),
+        { headers: { "Content-Type": "image/png", "Content-Length": "5000" } },
+      );
     expect(await fetchImage(IMG_PATH, 1000)).toBeNull();
+    expect(pulls).toBe(0);
   });
 });

@@ -43,7 +43,8 @@ export async function buildReply(
   const adult = ctx.ageRestricted();
   const reply = await compose(ref, artwork, ctx, adult, fetchImg);
   // 画像を取るあいだ (最大で数十秒) にチャンネルの年齢制限が外されたら、年齢制限の無いチャンネルとして組み直す。
-  // この確認から送信までのあいだに外された場合は防げない。
+  // この確認から Discord が受け付けるまで (discord.js の送信の順番待ちと 429 の後の送り直しを含む) に外された場合は防げない。
+  // Discord の API には、チャンネルの状態を条件にした送信が無いため。
   if (adult && !showsFullContent(artwork.illust, false) && !ctx.ageRestricted()) {
     return compose(ref, artwork, ctx, false, fetchImg);
   }

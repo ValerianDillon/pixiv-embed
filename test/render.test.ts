@@ -13,7 +13,6 @@ import {
   replyText,
   selectImages,
   showsFullContent,
-  TEXT_MAX_CHARS,
   truncateChars,
 } from "../src/render";
 import { fixtures } from "./helpers";
@@ -309,7 +308,8 @@ describe("replyText", () => {
   test("4000 文字を超える本文は、打ち消す前の文字で切り詰めて収める", () => {
     const long = { ...ugoira, illustType: 0, illustComment: "_".repeat(5000), tags: { tags: [] } };
     const text = replyText(input({ illust: long, pages: null }), false);
-    expect(text.length).toBeLessThanOrEqual(TEXT_MAX_CHARS);
+    // Discord の Text Display の上限 (1 通の合計で 4000 文字) を、本番の定数に頼らず書く。
+    expect(text.length).toBeLessThanOrEqual(4000);
     expect(text).toEndWith("\\_…");
   });
 

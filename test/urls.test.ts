@@ -58,6 +58,9 @@ describe("extractLinks", () => {
       "||https://www.pixiv.net/artworks/6||",
       "`https://www.pixiv.net/artworks/6`",
       "```\nhttps://www.pixiv.net/artworks/6\n```",
+      // コードの中の || は、後のスポイラーの || と組にならない。
+      "```js\na || b\n```\n||https://www.pixiv.net/artworks/6||",
+      "`a || b` ||https://www.pixiv.net/artworks/6||",
     ]) {
       expect(extractLinks(content)).toEqual({ artworks: [], hasOtherLinks: true });
     }

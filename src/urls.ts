@@ -51,15 +51,19 @@ function parseArtworkUrl(raw: string): ArtworkRef | null {
 
 // <URL> と ||URL|| は、貼った人が埋め込みを出さない、または中身を隠すと決めた URL なので応えない。
 // インラインのコードとコードブロックの中の URL も、リンクにならないので応えない。
+// コードの中の || や < は書式にならないので、コードの範囲を空白で埋めてからスポイラーと <URL> を探す。
 function hiddenRanges(content: string): [number, number][] {
   const ranges: [number, number][] = [];
-  for (const pattern of [
-    /```[\s\S]*?```/g,
-    /`[^`\n]+`/g,
-    /\|\|[\s\S]*?\|\|/g,
-    /<https?:\/\/[^\s>]+>/g,
-  ]) {
-    for (const match of content.matchAll(pattern)) {
+  let masked = content;
+  for (const pattern of [/```[\s\S]*?```/g, /`[^`\n]+`/g]) {
+    for (const match of masked.matchAll(pattern)) {
+      const end = match.index + match[0].length;
+      ranges.push([match.index, end]);
+      masked = masked.slice(0, match.index) + " ".repeat(match[0].length) + masked.slice(end);
+    }
+  }
+  for (const pattern of [/\|\|[\s\S]*?\|\|/g, /<https?:\/\/[^\s>]+>/g]) {
+    for (const match of masked.matchAll(pattern)) {
       ranges.push([match.index, match.index + match[0].length]);
     }
   }

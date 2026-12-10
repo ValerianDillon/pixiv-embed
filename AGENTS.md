@@ -38,7 +38,7 @@ docker build -t pixiv-embed:local .   # 本番と同じイメージ。DISCORD_TO
 - 返信は Components V2 (`MessageFlags.IsComponentsV2`) で送る。このフラグを付けたメッセージでは `content` と `embeds` が使えず、添付は Media Gallery から `attachment://<名前>` で指したものだけが表示される。
 - 返信には `allowedMentions: { parse: [], repliedUser: false }` を付ける。作品名や説明文の `@everyone` は Markdown の打ち消しでは止まらない。
 - 送れないチャンネルでは送信を試みない。無効な要求の上限は IP ごとに数えられ、自宅の出口の IP をほかの bot と共有している。
-- ログにメッセージの本文、利用者 ID、チャンネル ID を出さない。discord.js のメッセージのキャッシュも使わない (`MessageManager: 0`)。どちらも [docs/privacy.md](docs/privacy.md) が約束している。
+- ログにメッセージの本文、利用者 ID、チャンネル ID を出さない。discord.js のキャッシュにも、メッセージとその送り手を残さない (`MessageManager`、`UserManager`、`GuildMemberManager` を 0 にし、bot 自身だけ残す)。どちらも [docs/privacy.md](docs/privacy.md) が約束している。
 
 ## Conventions
 

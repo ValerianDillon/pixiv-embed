@@ -53,10 +53,8 @@ export class UserRateLimit {
   take(userId: string): boolean {
     const now = this.now();
     const recent = (this.hits.get(userId) ?? []).filter((at) => at > now - this.windowMs);
-    if (recent.length >= this.limit) {
-      this.hits.set(userId, recent);
-      return false;
-    }
+    // 断ったときは記録を入れ直さない。入れ直すと保存の期限が延び、記録がプライバシーポリシーに書いた時間を超えて残る。
+    if (recent.length >= this.limit) return false;
     recent.push(now);
     this.hits.set(userId, recent);
     return true;
