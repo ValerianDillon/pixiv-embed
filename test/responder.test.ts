@@ -1,0 +1,176 @@
+import { describe, expect, test } from "bun:test";
+
+import type { Artwork, ArtworkLoader } from "../src/artwork";
+import type { FetchedImage } from "../src/pximg";
+import type { ChannelContext, ImageFetcher } from "../src/responder";
+import { buildReply } from "../src/responder";
+import { fixtures } from "./helpers";
+
+const { tall, tallPages, many, manyPages } = fixtures;
+
+function loaderOf(artwork: Artwork | null): ArtworkLoader {
+  return { load: async () => artwork };
+}
+
+// 取りに来た path と上限を記録し、size バイトの画像を返す偽物。
+function imagesOf(size = 3, fail: string[] = []) {
+  const requests: { path: string; maxBytes: number }[] = [];
+  const fetcher: ImageFetcher = async (path, maxBytes) => {
+    requests.push({ path, maxBytes });
+    if (fail.includes(path) || size > maxBytes) return null;
+    return { name: path.slice(path.lastIndexOf("/") + 1), data: new Uint8Array(size) };
+  };
+  return { fetcher, requests };
+}
+
+const plain: ChannelContext = { ageRestricted: async () => false, canAttach: true, posterId: "42" };
+const adult: ChannelContext = { ageRestricted: async () => true, canAttach: true, posterId: "42" };
+const names = (files: FetchedImage[] | undefined) => files?.map((f) => f.name);
+
+describe("buildReply", () => {
+  test("全年齢の作品は、どのチャンネルでも画像を添付する", async () => {
+    const { fetcher } = imagesOf();
+    const reply = await buildReply(
+      { id: "900000003", page: null },
+      loaderOf({ illust: tall, pages: tallPages }),
+      plain,
+      fetcher,
+    );
+    expect(names(reply?.files)).toEqual([
+      "900000003_p0_master1200.jpg",
+      "900000003_p1_master1200.jpg",
+    ]);
+  });
+
+  test("R-18 の作品は、年齢制限のないチャンネルでは画像を取りに行かず、添付もしない", async () => {
+    const { fetcher, requests } = imagesOf();
+    const reply = await buildReply(
+      { id: "900000003", page: null },
+      loaderOf({ illust: { ...tall, xRestrict: 1 }, pages: tallPages }),
+      plain,
+      fetcher,
+    );
+    expect(requests).toEqual([]);
+    expect(reply?.files).toEqual([]);
+    expect(JSON.stringify(reply?.components)).toContain(
+      "画像、説明文、タグは年齢制限のあるチャンネルでのみ表示する",
+    );
+    expect(JSON.stringify(reply?.components)).not.toContain("試験のために合成した");
+  });
+
+  test.each([1, 2])(
+    "xRestrict %d の作品も、年齢制限のあるチャンネルでは画像を添付する",
+    async (xRestrict) => {
+      const { fetcher } = imagesOf();
+      const reply = await buildReply(
+        { id: "900000003", page: null },
+        loaderOf({ illust: { ...tall, xRestrict }, pages: tallPages }),
+        adult,
+        fetcher,
+      );
+      expect(reply?.files).toHaveLength(2);
+    },
+  );
+
+  test("ファイルを添付できないチャンネルでは画像を取りに行かない", async () => {
+    const { fetcher, requests } = imagesOf();
+    const reply = await buildReply(
+      { id: "900000003", page: null },
+      loaderOf({ illust: tall, pages: tallPages }),
+      { ...plain, canAttach: false },
+      fetcher,
+    );
+    expect(requests).toEqual([]);
+    expect(reply?.files).toEqual([]);
+  });
+
+  test("作品を取れなければ返信しない", async () => {
+    expect(await buildReply({ id: "404", page: null }, loaderOf(null), plain)).toBeNull();
+  });
+
+  test("取れなかった画像は省き、残りを添付する", async () => {
+    const { fetcher } = imagesOf(3, [
+      "img-master/img/2026/12/08/02/13/07/900000003_p0_master1200.jpg",
+    ]);
+    const reply = await buildReply(
+      { id: "900000003", page: null },
+      loaderOf({ illust: tall, pages: tallPages }),
+      plain,
+      fetcher,
+    );
+    expect(names(reply?.files)).toEqual(["900000003_p1_master1200.jpg"]);
+  });
+
+  test("画像を取るあいだにチャンネルの年齢制限が外されたら、R-18 の画像と本文を出さない返信に組み直す", async () => {
+    let restricted = true;
+    const { fetcher, requests } = imagesOf();
+    const flipping: ImageFetcher = async (path, maxBytes) => {
+      restricted = false;
+      return fetcher(path, maxBytes);
+    };
+    const reply = await buildReply(
+      { id: "900000003", page: null },
+      loaderOf({ illust: { ...tall, xRestrict: 1 }, pages: tallPages }),
+      { ...plain, ageRestricted: async () => restricted },
+      flipping,
+    );
+    expect(requests).toHaveLength(2);
+    expect(reply?.files).toEqual([]);
+    const json = JSON.stringify(reply?.components);
+    expect(json).toContain("画像、説明文、タグは年齢制限のあるチャンネルでのみ表示する");
+    expect(json).not.toContain("試験のために合成した");
+    expect(json).not.toContain("attachment://");
+  });
+
+  test("全年齢の作品は、年齢制限が外されても取り直さない", async () => {
+    let restricted = true;
+    const { fetcher, requests } = imagesOf();
+    const flipping: ImageFetcher = async (path, maxBytes) => {
+      restricted = false;
+      return fetcher(path, maxBytes);
+    };
+    const reply = await buildReply(
+      { id: "900000003", page: null },
+      loaderOf({ illust: tall, pages: tallPages }),
+      { ...plain, ageRestricted: async () => restricted },
+      flipping,
+    );
+    expect(requests).toHaveLength(2);
+    expect(reply?.files).toHaveLength(2);
+  });
+
+  test("1 枚の上限と送信の全体の上限を、残りの容量に合わせて渡し、使い切ったら取りに行かない", async () => {
+    const MiB = 1024 * 1024;
+    // 7 MiB の画像は 3 枚で 21 MiB。4 枚目は残りの 3 MiB を上限に渡されて省かれ、残りが 7 MiB に満たないので以降も省かれる。
+    const seven = imagesOf(7 * MiB);
+    const partial = await buildReply(
+      { id: "900000002", page: null },
+      loaderOf({ illust: many, pages: manyPages }),
+      plain,
+      seven.fetcher,
+    );
+    expect(partial?.files).toHaveLength(3);
+    expect(seven.requests.map((r) => r.maxBytes)).toEqual([
+      8 * MiB,
+      8 * MiB,
+      8 * MiB,
+      3 * MiB,
+      3 * MiB,
+      3 * MiB,
+      3 * MiB,
+      3 * MiB,
+      3 * MiB,
+      3 * MiB,
+    ]);
+    // 8 MiB の画像は 3 枚で 24 MiB の上限を使い切るので、4 枚目からは取りに行かない。
+    const eight = imagesOf(8 * MiB);
+    const full = await buildReply(
+      { id: "900000002", page: null },
+      loaderOf({ illust: many, pages: manyPages }),
+      plain,
+      eight.fetcher,
+    );
+    expect(full?.files).toHaveLength(3);
+    expect(eight.requests).toHaveLength(3);
+  });
+});

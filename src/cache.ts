@@ -1,63 +1,47 @@
-// Workers の Cache API (caches.default) の薄い包み。
-// bun test の実行環境には caches がないので、そのときはキャッシュせずに毎回取得する。
+// プロセスの中だけに置く、期限付きの保存。期限を過ぎたものは次の set か sweep で、残りは再起動で消える。
+// 作品情報とページの一覧、同じチャンネルで応えた作品、利用者ごとの回数に使い、外へは持ち出さない (docs/privacy.md)。
 
-import type { FetchResult } from "./pixiv";
+export class TtlCache<T> {
+  private readonly entries = new Map<string, { value: T; expiresAt: number }>();
 
-export interface EdgeCache {
-  match(key: string): Promise<Response | undefined>;
-  put(key: string, response: Response): Promise<void>;
-}
+  // maxEntries を超えたら、最も古く入れたものから捨てる。別の作品を大量に貼られても、メモリが増え続けないため。
+  constructor(
+    private readonly ttlMs: number,
+    private readonly maxEntries: number,
+    private readonly now: () => number = Date.now,
+  ) {}
 
-export type WaitUntil = (promise: Promise<unknown>) => void;
-
-export function edgeCache(): EdgeCache | undefined {
-  return (globalThis as { caches?: { default?: EdgeCache } }).caches?.default;
-}
-
-// Cache API のキーは URL でなければならないので、ajax の結果には外から届かない架空の host を使う。
-const AJAX_CACHE_ORIGIN = "https://ajax-cache.pixiv-embed.internal";
-
-// 読み出しの失敗はキャッシュにないものとして扱う。キャッシュの不調で埋め込みや画像を失敗させないため。
-export async function matchOrMiss(cache: EdgeCache, key: string): Promise<Response | undefined> {
-  try {
-    return await cache.match(key);
-  } catch {
-    return undefined;
+  get(key: string): T | undefined {
+    const entry = this.entries.get(key);
+    if (entry === undefined) return undefined;
+    if (entry.expiresAt <= this.now()) {
+      this.entries.delete(key);
+      return undefined;
+    }
+    return entry.value;
   }
-}
 
-// pixiv の ajax の成功した結果だけを ttlSeconds のあいだ保存する。失敗は保存せず、次の要求で取り直す。
-// 保存した値も取り出すときに parse で確認し直し、壊れていればキャッシュにないものとして取り直す。
-export async function cachedAjax<T>(
-  key: string,
-  ttlSeconds: number,
-  load: () => Promise<FetchResult<T>>,
-  parse: (body: unknown) => T | null,
-  waitUntil: WaitUntil,
-): Promise<FetchResult<T>> {
-  const cache = edgeCache();
-  const url = `${AJAX_CACHE_ORIGIN}/${key}`;
-  if (cache !== undefined) {
-    const hit = await matchOrMiss(cache, url);
-    if (hit !== undefined) {
-      let stored: T | null = null;
-      try {
-        stored = parse(await hit.json());
-      } catch {
-        stored = null;
-      }
-      if (stored !== null) return { ok: true, body: stored };
+  delete(key: string): void {
+    this.entries.delete(key);
+  }
+
+  // 期限を過ぎたものを捨てる。期限の長さは一定で、set は入れ直すので、Map の先頭から期限の早い順に並んでいる。
+  sweep(): void {
+    const now = this.now();
+    for (const [key, entry] of this.entries) {
+      if (entry.expiresAt > now) break;
+      this.entries.delete(key);
     }
   }
-  const result = await load();
-  if (result.ok && cache !== undefined) {
-    const stored = new Response(JSON.stringify(result.body), {
-      headers: {
-        "Content-Type": "application/json",
-        "Cache-Control": `public, max-age=${ttlSeconds}`,
-      },
-    });
-    waitUntil(cache.put(url, stored));
+
+  set(key: string, value: T): void {
+    this.sweep();
+    this.entries.delete(key);
+    this.entries.set(key, { value, expiresAt: this.now() + this.ttlMs });
+    while (this.entries.size > this.maxEntries) {
+      const oldest = this.entries.keys().next();
+      if (oldest.done === true) break;
+      this.entries.delete(oldest.value);
+    }
   }
-  return result;
 }

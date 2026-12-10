@@ -7,6 +7,7 @@
     "illustComment": "試験のために合成した、縦に長い 2 枚の作品の説明文です。",
     "illustType": 0,
     "xRestrict": 0,
+    "restrict": 0,
     "aiType": 1,
     "createDate": "2026-12-07T17:13:00+00:00",
     "userId": "900000103",

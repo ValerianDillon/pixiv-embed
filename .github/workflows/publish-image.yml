@@ -1,0 +1,131 @@
+name: Publish image to GHCR
+
+on:
+  release:
+    # published ではなく released にする。published は prerelease の公開でも起動する一方、
+    # prerelease を後から正式版に変えたときには起動しないため、その Release のイメージが公開されない
+    types: [released]
+  # Release を作り直さずにイメージだけ出したいときに使う。タグは完全な SHA だけになる
+  workflow_dispatch:
+
+permissions: {}
+
+# 存在確認から push までの間に別の実行が同じタグを書くと上書き防止が効かないため、同じコミットの実行を直列にする。
+# 全実行を 1 つの group にしないのは、待機中の実行が後続に置き換えられて別の Release の公開が落ちるため
+# (待機を積む queue: max は ci.yml が固定する actionlint 1.7.12 が受け付けない)。
+# Release のタグ名は下の検証で変換の起きない形に限るので、別のコミットの実行どうしで公開タグが重なるのは、
+# 同じ Git タグを別のコミットへ付け替え、前の実行が終わる前に公開し直した場合だけである。この場合は防がない。
+# 同じコミットで待機中の実行は、後から来た実行に置き換えられる。置き換えられた実行 (attest job だけの再実行を含む) は、
+# 先行の実行が終わってからもう一度実行する。
+concurrency:
+  group: publish-image-${{ github.sha }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/valeriandillon/pixiv-embed
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # 既定の docker driver (classic image store) は push 後に先頭タグをレジストリから引き直して digest とするため、
+      # その間に別の実行が同じタグを書くと、attest が別のイメージに provenance を付ける。docker-container の builder は push の結果から digest を返す。
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # metadata-action はタグの `/` などを `-` に置き換えるため、別のコミットの Release が同じ公開タグになりうる。
+      # その 2 つは concurrency group が分かれて上書き防止の確認をすり抜けるので、置き換えが起きない形に限る。
+      - name: Validate release tag
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          if ! [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::release tag $TAG is not v<major>.<minor>.<patch>"; exit 1
+          fi
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        id: metadata
+        with:
+          images: ${{ env.IMAGE }}
+          # latest は付けない。デプロイ側は digest で固定するので、動くタグは誤った取り込みの元になるだけである
+          flavor: latest=false
+          # SHA のタグは手動の実行にだけ付ける。Release にも付けると、手動で公開した commit を後で Release にしたとき、
+          # 既存の SHA のタグで上書きの防止に止められ、Release のタグも公開されない。
+          tags: |
+            type=raw,value=${{ github.event.release.tag_name }},enable=${{ github.event_name == 'release' }}
+            type=sha,format=long,prefix=,enable=${{ github.event_name == 'workflow_dispatch' }}
+      # GHCR はタグを書き換え不可にできないため、push 前に既存タグを確認して上書きを防ぐ。
+      # 判定はレジストリの manifest API の HTTP 状態で行う。404 だけを「無い」と扱い、
+      # それ以外の応答 (認証失敗など) は存在を否定できないので、push せずに落とす。
+      # buildx のエラー文面で判定しないのは、文面が buildx のバージョンで変わりうるため。
+      - name: Refuse to overwrite existing tags
+        env:
+          TAGS: ${{ steps.metadata.outputs.tags }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # shell を指定しない run は pipefail を有効にしないので、token 取得の curl の失敗を落とすために明示する
+          set -o pipefail
+          repo=${IMAGE#ghcr.io/}
+          # package がまだ無いときも pull の token は発行され、manifest は 404 を返す
+          token=$(curl -fsS -u "${GITHUB_ACTOR}:${GITHUB_TOKEN}" \
+            "https://ghcr.io/token?service=ghcr.io&scope=repository:${repo}:pull" | jq -er .token)
+          echo "::add-mask::$token"
+          exists=0
+          while IFS= read -r ref; do
+            [ -n "$ref" ] || continue
+            tag=${ref##*:}
+            code=$(curl -sS -o /dev/null --head -w '%{http_code}' \
+              -H "Authorization: Bearer $token" \
+              -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
+              "https://ghcr.io/v2/${repo}/manifests/${tag}")
+            case "$code" in
+              404) echo "$ref is not in the registry" ;;
+              200) echo "::error::$ref already exists in the registry"; exists=1 ;;
+              *) echo "::error::could not check $ref (HTTP $code)"; exit 1 ;;
+            esac
+          done <<< "$TAGS"
+          [ "$exists" -eq 0 ]
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: push
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.metadata.outputs.tags }}
+          labels: ${{ steps.metadata.outputs.labels }}
+          # public リポジトリでは BuildKit の provenance が既定で付くが、provenance は attest job の 1 つにまとめる。
+          # BuildKit 側も付けると push 対象が attestation manifest を含む index になり、同じ来歴が 2 か所に置かれる。
+          provenance: false
+
+  # attest を publish と同じ job に置かないのは、attest だけが失敗したときの再実行が既存タグの確認で止まり、
+  # push 済みのイメージに provenance を付け直せなくなるため。別 job なら Re-run failed jobs で attest だけをやり直せる。
+  attest:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ needs.publish.outputs.digest }}
+          push-to-registry: true
+          # storage record は organization 所有のリポジトリでしか作れず、このリポジトリはユーザー所有である
+          create-storage-record: false

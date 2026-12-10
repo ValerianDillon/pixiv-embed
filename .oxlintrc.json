@@ -15,12 +15,12 @@
     "typescript/no-misused-promises": "error",
     "typescript/no-unsafe-type-assertion": "off"
   },
-  "ignorePatterns": [".cloudflare/**"],
   "overrides": [
     {
       "files": ["test/**/*.ts"],
       "rules": {
-        "eslint/no-await-in-loop": "off"
+        "eslint/no-await-in-loop": "off",
+        "typescript/await-thenable": "off"
       }
     }
   ]

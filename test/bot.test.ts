@@ -1,0 +1,247 @@
+import { describe, expect, test } from "bun:test";
+
+import type {
+  APIMessageTopLevelComponent,
+  Client,
+  RateLimitData,
+  REST,
+  RESTOptions,
+} from "discord.js";
+import { ComponentType, Message, MessageFlags } from "discord.js";
+
+import {
+  createClient,
+  fetchAgeRestricted,
+  onUnauthorized,
+  postReply,
+  rejectLongRateLimit,
+  replyOptions,
+} from "../src/bot";
+
+// Discord の API の応答を path ごとに返し、求められた path を記録する偽物。
+function restOf(responses: Record<string, unknown>) {
+  const calls: string[] = [];
+  const rest: Pick<REST, "get"> = {
+    get: async (route) => {
+      calls.push(route);
+      if (!(route in responses)) throw new Error("Unknown Channel");
+      return responses[route];
+    },
+  };
+  return { rest, calls };
+}
+
+describe("fetchAgeRestricted", () => {
+  test("Discord の API の応答の nsfw が true のときだけ、年齢制限があるとする", async () => {
+    const { rest, calls } = restOf({
+      "/channels/c1": { type: 0, nsfw: true },
+      "/channels/c2": { type: 0, nsfw: false },
+      // 応答に nsfw が無いときは、以前の値を使わず、年齢制限が無いものとする。
+      "/channels/c3": { type: 0 },
+    });
+    expect(await fetchAgeRestricted(rest, "c1")).toBe(true);
+    expect(await fetchAgeRestricted(rest, "c2")).toBe(false);
+    expect(await fetchAgeRestricted(rest, "c3")).toBe(false);
+    expect(calls).toEqual(["/channels/c1", "/channels/c2", "/channels/c3"]);
+  });
+
+  test("スレッドでは、自身の nsfw ではなく親のチャンネルの nsfw を使う", async () => {
+    const { rest, calls } = restOf({
+      "/channels/t1": { type: 11, nsfw: false, parent_id: "p1" },
+      "/channels/p1": { type: 0, nsfw: true },
+      "/channels/t2": { type: 12, nsfw: true, parent_id: "p2" },
+      "/channels/p2": { type: 0, nsfw: false },
+      "/channels/t3": { type: 10, parent_id: "p1" },
+    });
+    expect(await fetchAgeRestricted(rest, "t1")).toBe(true);
+    expect(await fetchAgeRestricted(rest, "t2")).toBe(false);
+    expect(await fetchAgeRestricted(rest, "t3")).toBe(true);
+    expect(calls).toEqual([
+      "/channels/t1",
+      "/channels/p1",
+      "/channels/t2",
+      "/channels/p2",
+      "/channels/t3",
+      "/channels/p1",
+    ]);
+  });
+
+  test("nsfw は真偽値の true だけを年齢制限ありとする", async () => {
+    const { rest } = restOf({
+      "/channels/c1": { type: 0, nsfw: "true" },
+      "/channels/c2": { type: 0, nsfw: 1 },
+    });
+    expect(await fetchAgeRestricted(rest, "c1")).toBe(false);
+    expect(await fetchAgeRestricted(rest, "c2")).toBe(false);
+  });
+
+  test("スレッドの親のチャンネルの読み取りにも、同じ締め切りと signal を使う", async () => {
+    const signals: unknown[] = [];
+    const rest: Pick<REST, "get"> = {
+      get: (route, options) => {
+        signals.push(options?.signal);
+        return route === "/channels/t1"
+          ? Promise.resolve({ type: 11, parent_id: "p1" })
+          : new Promise(() => {});
+      },
+    };
+    const started = performance.now();
+    expect(await fetchAgeRestricted(rest, "t1", 50)).toBe(false);
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(signals).toHaveLength(2);
+    expect(signals[0]).toBeInstanceOf(AbortSignal);
+    expect(signals[1]).toBe(signals[0]);
+  });
+
+  test("締め切りまでに読めなければ、待ちを打ち切って年齢制限が無いものとして扱う", async () => {
+    const rest: Pick<REST, "get"> = { get: () => new Promise(() => {}) };
+    const started = performance.now();
+    expect(await fetchAgeRestricted(rest, "c1", 20)).toBe(false);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
+  test("チャンネルを読めないときは年齢制限が無いものとして扱う", async () => {
+    const { rest } = restOf({ "/channels/t1": { type: 11, parent_id: "gone" } });
+    expect(await fetchAgeRestricted(rest, "missing")).toBe(false);
+    expect(await fetchAgeRestricted(rest, "t1")).toBe(false);
+  });
+});
+
+// bot と同じ設定の client の、Discord の API を偽物に替える。偽物は送った要求の本文を記録し、どの要求にも status の
+// 応答を返す。本物の fetch と同じく、止められた signal の要求は送らずに失敗させる。
+function clientOf(status: number, headers: Record<string, string> = {}) {
+  const bodies: unknown[] = [];
+  const client = createClient({ loader: { load: async () => null } });
+  client.rest.options.makeRequest = async (_url, init) => {
+    if (init.signal?.aborted === true) throw new DOMException("aborted", "AbortError");
+    bodies.push(typeof init.body === "string" ? JSON.parse(init.body) : init.body);
+    return new Response(JSON.stringify({ id: "99", retry_after: 1, global: false }), {
+      status,
+      headers: { "Content-Type": "application/json", ...headers },
+    }) as unknown as Awaited<ReturnType<RESTOptions["makeRequest"]>>;
+  };
+  client.rest.setToken("token");
+  return { client, bodies };
+}
+
+function messageOf(client: Client): Message {
+  // @ts-expect-error discord.js は Message の constructor を公開の API にしていない
+  return new Message(client, {
+    id: "11",
+    channel_id: "22",
+    author: { id: "33", username: "poster", discriminator: "0" },
+    content: "https://www.pixiv.net/artworks/1",
+    timestamp: new Date(0).toISOString(),
+    attachments: [],
+    embeds: [],
+    mentions: [],
+    mention_roles: [],
+    type: 0,
+  });
+}
+
+describe("postReply", () => {
+  test("元のメッセージへの返信として、メンションの通知を止め、nonce を付けて送る", async () => {
+    const { client, bodies } = clientOf(200);
+    await postReply(messageOf(client), replyOptions({ components: [], files: [] }));
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).toMatchObject({
+      allowed_mentions: { parse: [], replied_user: false },
+      message_reference: { message_id: "11" },
+      flags: MessageFlags.IsComponentsV2,
+      enforce_nonce: true,
+    });
+    expect(bodies[0]).toHaveProperty("nonce");
+  });
+
+  test("コンポーネントと画像を multipart で送り、画像は Media Gallery から指せる名前で添付する", async () => {
+    const { client, bodies } = clientOf(200);
+    const components: APIMessageTopLevelComponent[] = [
+      { type: ComponentType.TextDisplay, content: "作品" },
+      { type: ComponentType.MediaGallery, items: [{ media: { url: "attachment://1_p0.jpg" } }] },
+    ];
+    await postReply(
+      messageOf(client),
+      replyOptions({
+        components,
+        files: [{ name: "1_p0.jpg", data: new Uint8Array([1, 2, 3]) }],
+      }),
+    );
+    const form = bodies[0];
+    if (!(form instanceof FormData)) throw new Error("multipart で送っていない");
+    const json = form.get("payload_json");
+    if (typeof json !== "string") throw new Error("本文を送っていない");
+    expect(JSON.parse(json)).toMatchObject({
+      components: [
+        { type: ComponentType.TextDisplay, content: "作品" },
+        // Components V2 では、コンポーネントから指されない添付は表示されない。
+        { type: ComponentType.MediaGallery, items: [{ media: { url: "attachment://1_p0.jpg" } }] },
+      ],
+      attachments: [{ id: "0" }],
+    });
+    const file = form.get("files[0]");
+    if (!(file instanceof Blob)) throw new Error("画像を添付していない");
+    expect(file.name).toBe("1_p0.jpg");
+    expect([...(await file.bytes())]).toEqual([1, 2, 3]);
+  });
+
+  test("Discord の API が 401 を返したら知らせる", async () => {
+    const { client } = clientOf(401);
+    let unauthorized = 0;
+    onUnauthorized(client, () => {
+      unauthorized += 1;
+    });
+    const error = await postReply(
+      messageOf(client),
+      replyOptions({ components: [], files: [] }),
+    ).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ status: 401 });
+    expect(unauthorized).toBe(1);
+    // トークンを付けない要求の 401 では、discord.js はトークンを消さないので知らせない。
+    await client.rest.post("/interactions/1/token/callback", { auth: false }).catch(() => {});
+    expect(unauthorized).toBe(1);
+  });
+
+  test("短い送信の制限による待ちと送り直しが続いても、締め切りで見切り、その後は送り直さない", async () => {
+    const { client, bodies } = clientOf(429, { "Retry-After": "0.1" });
+    const started = performance.now();
+    const error = await postReply(
+      messageOf(client),
+      replyOptions({ components: [], files: [] }),
+      350,
+    ).catch((caught: unknown) => caught);
+    // 締め切りの後、待ちの 1 回分で終わる。
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(error).toMatchObject({ name: "AbortError" });
+    // 締め切りの前に送り直しを重ねても、締め切りは延びない。
+    expect(bodies.length).toBeGreaterThanOrEqual(2);
+    const sent = bodies.length;
+    await Bun.sleep(500);
+    expect(bodies).toHaveLength(sent);
+  });
+
+  test("5 秒を超えて待たせる送信の制限は、待たずに失敗させる", async () => {
+    const { client, bodies } = clientOf(429, { "Retry-After": "65" });
+    const started = performance.now();
+    const error = await postReply(
+      messageOf(client),
+      replyOptions({ components: [], files: [] }),
+    ).catch((caught: unknown) => caught);
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(error).toMatchObject({ name: expect.stringContaining("RateLimitError") });
+    expect(bodies).toHaveLength(1);
+  });
+});
+
+// 送信の制限の情報のうち、判定に使う待ち時間だけを持つ値。
+const rateLimit = (retryAfter: number, timeToReset = retryAfter) =>
+  ({ retryAfter, timeToReset }) as RateLimitData;
+
+describe("rejectLongRateLimit", () => {
+  test("1 回の待ちが 5 秒を超える送信の制限だけを、待たずに失敗させる", () => {
+    expect(rejectLongRateLimit(rateLimit(5000))).toBe(false);
+    expect(rejectLongRateLimit(rateLimit(5001))).toBe(true);
+    // 429 の応答の timeToReset は、まだ余裕のあるルートの残り時間であることがあるので見ない。
+    expect(rejectLongRateLimit(rateLimit(1000, 64_570))).toBe(false);
+  });
+});

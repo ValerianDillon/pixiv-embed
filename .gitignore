@@ -1,6 +1,4 @@
 node_modules/
-.wrangler/
-.dev.vars
-.dev.vars.*
-# cf workers types が作る型 (.cloudflare/types/、bun run typecheck が毎回作り直す) と、cf dev の手元の状態 (.cloudflare/state/)。
-.cloudflare/
+.env
+.env.*
+.dev.vars*

@@ -1,0 +1,95 @@
+// i.pximg.net の画像の取得。
+// pixiv の ajax が返した URL をそのまま取りに行かず、作品ページに使う img-master の master1200 (長辺 1200px の縮小版) だけを取る。
+// 応答の URL を検めずに取ると、壊れた応答や想定外の応答で、原寸の大きな画像や pixiv の外を取りに行きうるため。
+
+import { UPSTREAM_HEADERS } from "./pixiv";
+
+export const PXIMG_ORIGIN = "https://i.pximg.net";
+
+const ALLOWED_PATH =
+  /^img-master\/img\/\d{4}\/\d{2}\/\d{2}\/\d{2}\/\d{2}\/\d{2}\/[1-9]\d{0,11}(?:_p\d{1,4})?_master1200\.(?:jpg|png)$/;
+
+// 添付してよい画像の形式。master1200 は jpg か png である。
+const ALLOWED_IMAGE_TYPES: ReadonlySet<string> = new Set(["image/jpeg", "image/png"]);
+
+// 1 枚の取得を待つ時間。作品ごとの処理は同時に数件しか動かないので、遅い画像が枠を握り続けないよう区切る。
+const IMAGE_TIMEOUT_MS = 10_000;
+
+export function isAllowedPximgPath(path: string): boolean {
+  return ALLOWED_PATH.test(path);
+}
+
+// pixiv の ajax が返した画像の URL を、取得してよい path に変える。許さない URL は null。
+// ファイル名の作品 ID が illustId と違う URL も許さない。年齢区分は返信する作品のものを使うので、
+// 別の作品の画像が混ざると、その作品の年齢区分を確認せずに出すことになるため。
+export function toPximgPath(url: string | null, illustId: string): string | null {
+  if (url === null || !url.startsWith(`${PXIMG_ORIGIN}/`)) return null;
+  const path = url.slice(PXIMG_ORIGIN.length + 1);
+  if (!isAllowedPximgPath(path)) return null;
+  const fileName = path.slice(path.lastIndexOf("/") + 1);
+  return fileName.slice(0, fileName.indexOf("_")) === illustId ? path : null;
+}
+
+export interface FetchedImage {
+  // 添付のファイル名。Media Gallery から attachment://<name> で指す。
+  name: string;
+  data: Uint8Array;
+}
+
+// path は toPximgPath が返したもの。取れなければ null を返し、呼び出し側はその画像を省く。
+// maxBytes を超える画像は、本文を最後まで読まずに捨てる。
+export async function fetchImage(path: string, maxBytes: number): Promise<FetchedImage | null> {
+  if (!isAllowedPximgPath(path)) return null;
+  let res: Response;
+  try {
+    // リダイレクトに従うと許していない host や path に届きうるので、従わずに失敗とする。
+    res = await fetch(`${PXIMG_ORIGIN}/${path}`, {
+      headers: UPSTREAM_HEADERS,
+      redirect: "manual",
+      signal: AbortSignal.timeout(IMAGE_TIMEOUT_MS),
+    });
+  } catch (error) {
+    const name = error instanceof Error ? error.name : "不明";
+    console.warn(`pixiv の画像を取れない: 接続できない (${name})`);
+    return null;
+  }
+  const contentType = (res.headers.get("Content-Type") ?? "").split(";")[0]?.trim() ?? "";
+  if (res.status !== 200 || !ALLOWED_IMAGE_TYPES.has(contentType) || res.body === null) {
+    console.warn(`pixiv の画像を取れない: HTTP ${res.status}`);
+    await cancelBody(res);
+    return null;
+  }
+  const declared = Number(res.headers.get("Content-Length") ?? Number.NaN);
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await cancelBody(res);
+    return null;
+  }
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for await (const chunk of res.body) {
+      size += chunk.byteLength;
+      // ループを抜けると、ReadableStream の非同期の iterator が本文を取り消すので、残りは読まない。
+      if (size > maxBytes) return null;
+      chunks.push(chunk);
+    }
+  } catch {
+    console.warn("pixiv の画像を取れない: 本文を読めない");
+    return null;
+  }
+  const data = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    data.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { name: path.slice(path.lastIndexOf("/") + 1), data };
+}
+
+async function cancelBody(res: Response): Promise<void> {
+  try {
+    await res.body?.cancel();
+  } catch {
+    // 本文が既に壊れていても、画像を省くことに変わりはない。
+  }
+}

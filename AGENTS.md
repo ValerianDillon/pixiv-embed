@@ -1,42 +1,50 @@
 # pixiv-embed
 
-pixiv の作品 URL を Discord に貼ったときに埋め込みを出す Cloudflare Worker (Hono)。
-使い方、経路、開発と配置の手順は [README.md](README.md) にある。
+Discord に貼られた pixiv の作品 URL に、画像と作品情報で返信する Discord bot (Bun、discord.js)。
+使い方、応える URL、仕組みは [README.md](README.md) にある。
 
 ## Commands
 
 ```bash
 mise install && bun install   # ツールと依存 (lefthook の hook も入る)
 mise run check                # format の確認、型検査、lint、試験、Markdown の lint (CI の check の job と同じ)
-bun run dev                   # cf dev で http://localhost:8787 に起動する
+bun run dev                   # DISCORD_TOKEN を置いて起動し、変更のたびに起動し直す
 bun run format && bun run format:md   # oxfmt と markdownlint-cli2 --fix
-bun run deploy                # cf deploy。初回は持ち主の bunx --no-install cf auth login が要る
+docker build -t pixiv-embed:local .   # 本番と同じイメージ。DISCORD_TOKEN が無いと終了コード 1 で止まる
 ```
 
-- `bun run typecheck` は `cf workers types` で `.cloudflare/types/index.d.ts` を作り直してから `tsc` を動かす。型を使う lint はこのファイルを読むので、`mise run check` と lefthook は型検査を lint より先に置く。
-- `cf` は Bun に対応しないが、`node_modules/.bin/cf` の shebang が node なので `bun run` から呼んでよい。
+## 配置
 
-## Cloudflare の CLI
+- イメージは GitHub Release (`v<major>.<minor>.<patch>` のタグ) を公開すると `.github/workflows/publish-image.yml` が GHCR に push する。既存のタグは上書きしない。
+- 持ち主の bot は自宅の Kubernetes で動き、その manifest と Secret は別のリポジトリにある。このリポジトリには置かない。
+- 1 つの token で動かす bot は 1 つのプロセスだけにする。2 つ動かすと、どちらも同じメッセージに返信する (保存と制限がプロセスの中にあるため)。
 
-- 設定は `cloudflare.config.ts` だけに置く。`wrangler.jsonc` を作らない。`cf` はビルドを wrangler に任せるので wrangler は開発用の依存に残すが、`wrangler dev` や `wrangler deploy` は使わない。
-- `cf migrate` や `cf` の案内は、Hono を見て Vite と `@cloudflare/vite-plugin` を足そうとする。この Worker は Vite なしで動くので入れない。
+## 年齢制限のある作品
+
+- R-18 と R-18G の作品 (`xRestrict` が 0 でない作品) の画像、説明文、タグは、年齢制限の付いたチャンネルでだけ出す (`showsFullContent`)。持ち主と決めた方針で、理由は README の「年齢制限のある作品」の節にある。年齢制限の無いチャンネルでも画像や本文を出す変更はしない。
+- 年齢制限の無いチャンネルでも、作品名、作者名、リンクは出す。作品があることは隠さない。
+- チャンネルの年齢制限は discord.js の cache から読まず、`fetchAgeRestricted` で Discord の API から読む。cache は Gateway の再接続のあいだの変更を受け取っていないことがあり、チャンネルの種類を変えると object も置き換わる。
 
 ## pixiv への取得
 
-- 試験は pixiv を呼ばない。実際の pixiv への呼び出しは確認に要る数回にとどめ、同じ作品を繰り返し取らない。
+- 試験は pixiv と Discord を呼ばない。実際の pixiv への呼び出しは確認に要る数回にとどめ、同じ作品を繰り返し取らない。
 - `test/fixtures/` の作品 ID、作者、作品名、説明文、タグ (うごイラの作品の「うごイラ」を除く) は試験のために作った値である。実在の作品の値を足さない。画像の URL の日時と投稿日時は、path の形を検査するために応答のままにしている。
 - pixiv の画像 (i.pximg.net) は Referer と User-Agent を見る。ブラウザを装わず、`src/pixiv.ts` の名乗った User-Agent を使う。
-- 画像の代理取得は `src/proxy.ts` が許す path だけに限る。i.pximg.net の任意の path を中継する形にしない。
+- 画像は `src/pximg.ts` が許す path (master1200 の縮小版) だけを取る。応答の URL をそのまま取りに行く形にしない。
+- pixiv のアカウントの Cookie は環境変数 `PIXIV_COOKIES` だけから読む。ログにはアカウントの順番と HTTP の状態や固定の文言だけを出し、Cookie の値も pixiv が返した文字列も出さない。Cookie を付ける取得はリダイレクトに従わない。
+- 公開範囲が全体公開でない作品 (`restrict` が 0 でない作品) には返信せず、その作品情報を保存しない。置いたアカウントにだけ見えている作品を bot が投稿しないため。
 
-## Discord の埋め込みの確認
+## Discord への送信
 
-- 配置した後の表示は Discord の Embed Debugger (<https://discord.com/developers/embeds>) か実際の投稿で見る。Discord はプレビューを約 30 分キャッシュするので、変えた後は URL に `?v=2` のようなクエリを付ける。
-- 手元では `curl -A 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)'` でクローラ向けの HTML を見る。ブラウザの User-Agent では 302 になる。User-Agent の無い取得は、クローラとして扱われて HTML が返る。
+- 返信は Components V2 (`MessageFlags.IsComponentsV2`) で送る。このフラグを付けたメッセージでは `content` と `embeds` が使えず、添付は Media Gallery から `attachment://<名前>` で指したものだけが表示される。
+- 返信には `allowedMentions: { parse: [], repliedUser: false }` を付ける。作品名や説明文の `@everyone` は Markdown の打ち消しでは止まらない。
+- 送れないチャンネルでは送信を試みない。無効な要求の上限は IP ごとに数えられ、自宅の出口の IP をほかの bot と共有している。
+- ログにメッセージの本文、利用者 ID、チャンネル ID を出さない。discord.js のキャッシュにも、メッセージとその送り手を残さない (`MessageManager`、`UserManager`、`GuildMemberManager` を 0 にし、bot 自身だけ残す)。どちらも [docs/privacy.md](docs/privacy.md) が約束している。
 
 ## Conventions
 
-- コードコメントは「なぜそうしないか」を書く。上限や待ち時間の値には、その根拠 (Discord の仕様や実測) を添える。
-- 秘密の値 (Cloudflare の token、pixiv の Cookie) をコード、試験の fixture、ログ、Issue や PR に書かない。
+- コードコメントは「なぜそうしないか」を書く。上限や待ち時間の値には、その根拠 (Discord の文書や実測) を添える。
+- 秘密の値 (Discord の token、pixiv の Cookie) をコード、試験の fixture、ログ、Issue や PR に書かない。
 
 ## Git
 

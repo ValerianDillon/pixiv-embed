@@ -4,31 +4,28 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "dev": "cf dev",
-    "deploy": "cf deploy",
-    "typegen": "cf workers types",
-    "typecheck": "cf workers types > /dev/null && tsc --noEmit -p tsconfig.json && tsc --noEmit -p test/tsconfig.json",
+    "dev": "bun --watch src/index.ts",
+    "start": "bun run src/index.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p test/tsconfig.json",
     "test": "bun test",
     "format": "oxfmt",
     "format:check": "oxfmt --check",
     "lint": "oxlint --type-aware",
     "lint:fix": "oxlint --type-aware --fix",
-    "lint:md": "markdownlint-cli2 \"*.md\"",
-    "format:md": "markdownlint-cli2 --fix \"*.md\"",
+    "lint:md": "markdownlint-cli2 \"*.md\" \"docs/*.md\"",
+    "format:md": "markdownlint-cli2 --fix \"*.md\" \"docs/*.md\"",
     "prepare": "lefthook install"
   },
   "dependencies": {
-    "hono": "^5.0.0"
+    "discord.js": "14.28.1"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",
-    "cf": "1.0.0",
     "lefthook": "2.3.2",
     "markdownlint-cli2": "0.24.2",
     "oxfmt": "0.82.0",
     "oxlint": "1.97.0",
     "oxlint-tsgolint": "7.0.2009",
-    "typescript": "^7.0.2",
-    "wrangler": "^4.172.1"
+    "typescript": "^7.0.2"
   }
 }
