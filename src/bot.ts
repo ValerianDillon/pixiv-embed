@@ -1,13 +1,15 @@
 // Discord の Gateway からメッセージを受け、pixiv の作品 URL に返信する。
 
-import type { ButtonInteraction, GuildMember, Message, User } from "discord.js";
+import type { ButtonInteraction, GuildMember, Message, REST, User } from "discord.js";
 import {
+  ChannelType,
   Client,
   Events,
   GatewayIntentBits,
   MessageFlags,
   Options,
   PermissionFlagsBits,
+  Routes,
 } from "discord.js";
 
 import type { ArtworkLoader } from "./artwork";
@@ -33,17 +35,32 @@ const SWEEP_INTERVAL_MS = 60 * 1000;
 // pixiv の作品名や本文の @everyone や @here は、Markdown の打ち消しでは止まらないため。
 const NO_MENTIONS = { parse: [], repliedUser: false } as const;
 
-// 年齢制限は、discord.js の cache ではなく、そのたびに Discord の API から読む。cache は Gateway の再接続のあいだの変更を
-// まだ受け取っていないことがあり、チャンネルの種類を変えると object も置き換わるので、送信の直前の判定に使えない。
-// 読めないとき (チャンネルが消された、API が失敗した) は、年齢制限が無いものとして扱う。
-export async function fetchAgeRestricted(client: Client, channelId: string): Promise<boolean> {
+const THREAD_TYPES: ReadonlySet<unknown> = new Set([
+  ChannelType.PublicThread,
+  ChannelType.PrivateThread,
+  ChannelType.AnnouncementThread,
+]);
+
+// 年齢制限は、discord.js の cache ではなく、そのたびに Discord の API の応答そのものから読む。cache は Gateway の再接続の
+// あいだの変更をまだ受け取っていないことがあり、チャンネルの種類を変えると object も置き換わる。
+// client.channels.fetch は force でも応答を cache の object に重ねるので、応答に nsfw が無いと古い値が残る。
+// nsfw が true でないとき、読めないとき (チャンネルが消された、API が失敗した) は、年齢制限が無いものとして扱う。
+export async function fetchAgeRestricted(
+  rest: Pick<REST, "get">,
+  channelId: string,
+): Promise<boolean> {
   try {
-    const current = await client.channels.fetch(channelId, { force: true });
-    if (current === null || !current.isTextBased() || current.isDMBased()) return false;
-    if (!current.isThread()) return "nsfw" in current && current.nsfw;
-    if (current.parentId === null) return false;
-    const parent = await client.channels.fetch(current.parentId, { force: true });
-    return parent !== null && "nsfw" in parent && parent.nsfw;
+    const current = await rest.get(Routes.channel(channelId));
+    if (typeof current !== "object" || current === null) return false;
+    if (!("type" in current) || !THREAD_TYPES.has(current.type)) {
+      return "nsfw" in current && current.nsfw === true;
+    }
+    // スレッドは親のチャンネルの年齢制限に従う。
+    if (!("parent_id" in current) || typeof current.parent_id !== "string") return false;
+    const parent = await rest.get(Routes.channel(current.parent_id));
+    return (
+      typeof parent === "object" && parent !== null && "nsfw" in parent && parent.nsfw === true
+    );
   } catch {
     return false;
   }
@@ -75,7 +92,7 @@ async function handleDelete(interaction: ButtonInteraction): Promise<void> {
     console.warn(`返信を削除できない (${errorName(error)})`);
     await interaction.followUp({
       content:
-        "この返信を削除できなかった。メッセージの管理の権限を持つ人が、Discord の画面から削除できる。",
+        "この返信を削除できなかった。ロックしたスレッドでは、メッセージの管理とスレッドの管理の権限を持つ人が、Discord の画面から削除できる。",
       flags: MessageFlags.Ephemeral,
     });
   }
@@ -151,7 +168,7 @@ export function createClient(deps: BotDeps): Client {
     )
       return;
     const ctx = {
-      ageRestricted: () => fetchAgeRestricted(client, channel.id),
+      ageRestricted: () => fetchAgeRestricted(client.rest, channel.id),
       canAttach: perms.has(PermissionFlagsBits.AttachFiles),
       posterId: message.author.id,
     };

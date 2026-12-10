@@ -24,7 +24,8 @@ client.on(Events.ShardDisconnect, (event) => {
   process.exit(1);
 });
 
-// Kubernetes の probe に使う。Gateway に接続していれば 200 を返す。
+// Kubernetes の probe に使う。最初の接続を終えるまでは 503 を、終えた後は 200 を返す。
+// discord.js は再接続のあいだも client.isReady() を true のままにするので、そのあいだも 200 になる。
 const port = Number(process.env.PORT ?? "3000");
 const server = Bun.serve({
   port,

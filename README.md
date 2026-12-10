@@ -85,7 +85,8 @@ docker run -d --name pixiv-embed \
 | `PIXIV_COOKIES` | いいえ | pixiv のアカウントの `PHPSESSID` の値。改行かカンマで区切って複数置ける |
 | `PORT` | いいえ | `/health` を待ち受ける port (既定は 3000) |
 
-`GET /health` は、Discord に接続していれば 200 を、そうでなければ 503 を返す。
+`GET /health` は、Discord への最初の接続を終えるまでは 503 を、終えた後は 200 を返す。
+接続が切れて再接続するあいだも 200 のままで、Discord が再接続を認めない切断 (token の誤りなど) では bot が終了する。
 
 ### pixiv のアカウントを使う
 

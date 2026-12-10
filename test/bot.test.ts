@@ -1,62 +1,60 @@
 import { describe, expect, test } from "bun:test";
 
-import type { Client } from "discord.js";
+import type { REST } from "discord.js";
 
 import { fetchAgeRestricted } from "../src/bot";
 
-// Discord の API から取ったチャンネルの代わり。年齢制限の判定に使う項目だけを持つ。
-function channel(fields: { nsfw?: boolean; thread?: boolean; parentId?: string | null }) {
-  return {
-    nsfw: fields.nsfw ?? false,
-    parentId: fields.parentId ?? null,
-    isTextBased: () => true,
-    isDMBased: () => false,
-    isThread: () => fields.thread === true,
-  };
-}
-
-// channels.fetch に渡った引数を記録し、ID ごとの応答を返す偽物の client。
-function clientOf(channels: Record<string, unknown>) {
-  const calls: { id: string; force: unknown }[] = [];
-  const client = {
-    channels: {
-      fetch: async (id: string, options: { force?: boolean }) => {
-        calls.push({ id, force: options.force });
-        if (!(id in channels)) throw new Error("Unknown Channel");
-        return channels[id];
-      },
+// Discord の API の応答を path ごとに返し、求められた path を記録する偽物。
+function restOf(responses: Record<string, unknown>) {
+  const calls: string[] = [];
+  const rest: Pick<REST, "get"> = {
+    get: async (route) => {
+      calls.push(route);
+      if (!(route in responses)) throw new Error("Unknown Channel");
+      return responses[route];
     },
-  } as unknown as Client;
-  return { client, calls };
+  };
+  return { rest, calls };
 }
 
 describe("fetchAgeRestricted", () => {
-  test("cache を使わず Discord の API からチャンネルを読み、その年齢制限を返す", async () => {
-    const { client, calls } = clientOf({ c1: channel({ nsfw: true }), c2: channel({}) });
-    expect(await fetchAgeRestricted(client, "c1")).toBe(true);
-    expect(await fetchAgeRestricted(client, "c2")).toBe(false);
+  test("Discord の API の応答の nsfw が true のときだけ、年齢制限があるとする", async () => {
+    const { rest, calls } = restOf({
+      "/channels/c1": { type: 0, nsfw: true },
+      "/channels/c2": { type: 0, nsfw: false },
+      // 応答に nsfw が無いときは、以前の値を使わず、年齢制限が無いものとする。
+      "/channels/c3": { type: 0 },
+    });
+    expect(await fetchAgeRestricted(rest, "c1")).toBe(true);
+    expect(await fetchAgeRestricted(rest, "c2")).toBe(false);
+    expect(await fetchAgeRestricted(rest, "c3")).toBe(false);
+    expect(calls).toEqual(["/channels/c1", "/channels/c2", "/channels/c3"]);
+  });
+
+  test("スレッドでは、自身の nsfw ではなく親のチャンネルの nsfw を使う", async () => {
+    const { rest, calls } = restOf({
+      "/channels/t1": { type: 11, nsfw: false, parent_id: "p1" },
+      "/channels/p1": { type: 0, nsfw: true },
+      "/channels/t2": { type: 12, nsfw: true, parent_id: "p2" },
+      "/channels/p2": { type: 0, nsfw: false },
+      "/channels/t3": { type: 10, parent_id: "p1" },
+    });
+    expect(await fetchAgeRestricted(rest, "t1")).toBe(true);
+    expect(await fetchAgeRestricted(rest, "t2")).toBe(false);
+    expect(await fetchAgeRestricted(rest, "t3")).toBe(true);
     expect(calls).toEqual([
-      { id: "c1", force: true },
-      { id: "c2", force: true },
+      "/channels/t1",
+      "/channels/p1",
+      "/channels/t2",
+      "/channels/p2",
+      "/channels/t3",
+      "/channels/p1",
     ]);
   });
 
-  test("スレッドでは、親のチャンネルを API から読み、その年齢制限を使う", async () => {
-    const { client, calls } = clientOf({
-      t1: channel({ thread: true, nsfw: false, parentId: "p1" }),
-      p1: channel({ nsfw: true }),
-      t2: channel({ thread: true, nsfw: true, parentId: "p2" }),
-      p2: channel({ nsfw: false }),
-    });
-    expect(await fetchAgeRestricted(client, "t1")).toBe(true);
-    expect(await fetchAgeRestricted(client, "t2")).toBe(false);
-    expect(calls.map((c) => c.id)).toEqual(["t1", "p1", "t2", "p2"]);
-    expect(calls.every((c) => c.force === true)).toBe(true);
-  });
-
   test("チャンネルを読めないときは年齢制限が無いものとして扱う", async () => {
-    const { client } = clientOf({ t1: channel({ thread: true, parentId: "gone" }) });
-    expect(await fetchAgeRestricted(client, "missing")).toBe(false);
-    expect(await fetchAgeRestricted(client, "t1")).toBe(false);
+    const { rest } = restOf({ "/channels/t1": { type: 11, parent_id: "gone" } });
+    expect(await fetchAgeRestricted(rest, "missing")).toBe(false);
+    expect(await fetchAgeRestricted(rest, "t1")).toBe(false);
   });
 });

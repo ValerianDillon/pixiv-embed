@@ -81,8 +81,8 @@ describe("extractLinks", () => {
     "https://www.pixiv.net/artworks/1234567890123",
     "https://evil.example/artworks/1",
     "https://www.pixiv.net.evil.example/artworks/1",
-  ])("作品 ID として扱えない URL には応えない: %s", (content) => {
-    expect(extractLinks(content).artworks).toEqual([]);
+  ])("作品 ID として扱えない URL には応えず、ほかのリンクとして数える: %s", (content) => {
+    expect(extractLinks(content)).toEqual({ artworks: [], hasOtherLinks: true });
   });
 
   test("範囲外のページ番号は指定なしとして扱う", () => {
