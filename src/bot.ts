@@ -1,0 +1,159 @@
+// Discord の Gateway からメッセージを受け、pixiv の作品 URL に返信する。
+
+import type { ButtonInteraction, GuildTextBasedChannel, Message } from "discord.js";
+import { Client, Events, GatewayIntentBits, MessageFlags, PermissionFlagsBits } from "discord.js";
+
+import type { ArtworkLoader } from "./artwork";
+import { ChannelDedupe, UserRateLimit, WorkQueue } from "./limits";
+import { DELETE_BUTTON_PREFIX } from "./render";
+import type { ImageFetcher } from "./responder";
+import { buildReply } from "./responder";
+import { extractLinks } from "./urls";
+
+// 制限の数は、持ち主のサーバでの利用 (数人が時々貼る) に余裕を持たせた値である。
+// 同時に動かす作品の処理の数と、待たせる数。
+const CONCURRENCY = 3;
+const MAX_WAITING = 20;
+// 1 人の利用者が 1 分に応えさせられる作品の数。
+const USER_LIMIT = 10;
+const USER_WINDOW_MS = 60 * 1000;
+// 同じチャンネルで同じ作品に重ねて応えない時間。作品情報の保存と同じ長さにする。
+const DEDUPE_WINDOW_MS = 10 * 60 * 1000;
+
+// メンションによる通知をすべて止め、返信先の人への通知も止める。
+// pixiv の作品名や本文の @everyone や @here は、Markdown の打ち消しでは止まらないため。
+const NO_MENTIONS = { parse: [], repliedUser: false } as const;
+
+export function isAgeRestricted(channel: GuildTextBasedChannel): boolean {
+  if (channel.isThread()) return channel.parent?.nsfw === true;
+  return "nsfw" in channel && channel.nsfw;
+}
+
+function errorName(error: unknown): string {
+  if (typeof error === "object" && error !== null && "code" in error) return String(error.code);
+  return error instanceof Error ? error.name : "不明";
+}
+
+// 削除のボタン。URL を貼った人と、チャンネルでメッセージの管理の権限を持つ人だけが押せる。
+async function handleDelete(interaction: ButtonInteraction): Promise<void> {
+  const posterId = interaction.customId.slice(DELETE_BUTTON_PREFIX.length);
+  const allowed =
+    interaction.user.id === posterId ||
+    interaction.memberPermissions?.has(PermissionFlagsBits.ManageMessages) === true;
+  if (!allowed) {
+    await interaction.reply({
+      content: "削除できるのは、URL を貼った人と、メッセージの管理の権限を持つ人だけである。",
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+  await interaction.deferUpdate();
+  await interaction.message.delete();
+}
+
+export interface BotDeps {
+  loader: ArtworkLoader;
+  fetchImage?: ImageFetcher;
+}
+
+export function createClient(deps: BotDeps): Client {
+  const client = new Client({
+    intents: [
+      GatewayIntentBits.Guilds,
+      GatewayIntentBits.GuildMessages,
+      GatewayIntentBits.MessageContent,
+    ],
+  });
+  const queue = new WorkQueue(CONCURRENCY, MAX_WAITING);
+  const rate = new UserRateLimit(USER_LIMIT, USER_WINDOW_MS);
+  const dedupe = new ChannelDedupe(DEDUPE_WINDOW_MS);
+
+  async function handleMessage(message: Message): Promise<void> {
+    // bot、webhook、システムのメッセージと DM には応えない。DM は年齢制限を付けられないため。
+    if (message.author.bot || message.webhookId !== null || message.system || !message.inGuild())
+      return;
+    const links = extractLinks(message.content);
+    if (links.artworks.length === 0) return;
+
+    const channel = message.channel;
+    const me = client.user;
+    if (me === null) return;
+    const perms = channel.permissionsFor(me);
+    const send = channel.isThread()
+      ? PermissionFlagsBits.SendMessagesInThreads
+      : PermissionFlagsBits.SendMessages;
+    // 送れないチャンネルでは何もしない。無効な要求の上限は IP ごとに数えられ、自宅の出口の IP をほかの bot と共有するので、失敗する送信を繰り返さない。
+    // 返信には、元のメッセージの履歴を読む権限が要る。
+    if (
+      perms === null ||
+      !perms.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory, send])
+    )
+      return;
+    const ctx = {
+      ageRestricted: isAgeRestricted(channel),
+      canAttach: perms.has(PermissionFlagsBits.AttachFiles),
+      posterId: message.author.id,
+    };
+
+    let answered = 0;
+    for (const ref of links.artworks) {
+      if (!dedupe.claim(channel.id, ref.id)) continue;
+      if (!rate.take(message.author.id)) {
+        dedupe.release(channel.id, ref.id);
+        continue;
+      }
+      let sent = false;
+      // 作品の順に返信が並ぶよう、1 つのメッセージの作品は順に処理する。
+      // eslint-disable-next-line no-await-in-loop
+      const accepted = await queue.run(async () => {
+        const payload = await buildReply(ref, deps.loader, ctx, deps.fetchImage);
+        if (payload === null) return;
+        try {
+          await message.reply({
+            components: payload.components,
+            files: payload.files.map((f) => ({ attachment: Buffer.from(f.data), name: f.name })),
+            flags: MessageFlags.IsComponentsV2,
+            allowedMentions: NO_MENTIONS,
+          });
+          sent = true;
+        } catch (error) {
+          console.warn(`作品 ${ref.id} への返信を送れない (${errorName(error)})`);
+        }
+      });
+      if (!accepted) console.warn(`作品 ${ref.id} に応えない: 待ち行列があふれた`);
+      if (sent) answered += 1;
+      else dedupe.release(channel.id, ref.id);
+    }
+
+    // pixiv 自身の埋め込みは 1 枚目を切り抜いて出し、bot の返信と重なる。
+    // SUPPRESS_EMBEDS はメッセージのすべての埋め込みを消すので、リンクがすべて bot が応えた作品だったときだけ付ける。
+    if (
+      answered > 0 &&
+      answered === links.artworks.length &&
+      !links.hasOtherLinks &&
+      perms.has(PermissionFlagsBits.ManageMessages)
+    ) {
+      try {
+        await message.suppressEmbeds(true);
+      } catch (error) {
+        console.warn(`元のメッセージの埋め込みを消せない (${errorName(error)})`);
+      }
+    }
+  }
+
+  client.on(Events.MessageCreate, (message) => {
+    handleMessage(message).catch((error: unknown) => {
+      console.warn(`メッセージを処理できない (${errorName(error)})`);
+    });
+  });
+  client.on(Events.InteractionCreate, (interaction) => {
+    if (!interaction.isButton() || !interaction.customId.startsWith(DELETE_BUTTON_PREFIX)) return;
+    handleDelete(interaction).catch((error: unknown) => {
+      console.warn(`返信を削除できない (${errorName(error)})`);
+    });
+  });
+  client.once(Events.ClientReady, (ready) => {
+    console.log(`Discord に ${ready.user.tag} として接続した`);
+  });
+  return client;
+}

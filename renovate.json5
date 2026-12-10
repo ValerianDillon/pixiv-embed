@@ -29,11 +29,11 @@
       matchUpdateTypes: ["major", "minor", "patch", "digest", "pinDigest"],
       minimumReleaseAge: "3 days",
     },
-    // bun 本体 (mise.toml) と型定義は、揃って更新できるときに同じ PR で上げる
+    // bun 本体 (mise.toml)、Dockerfile のイメージ、型定義は、試験と本番のバージョンを揃えるため同じ PR で上げる
     {
       groupName: "bun toolchain",
       groupSlug: "bun-toolchain",
-      matchDepNames: ["bun", "@types/bun"],
+      matchDepNames: ["bun", "oven/bun", "@types/bun"],
       separateMajorMinor: false,
     },
     // oxlint / oxfmt / oxlint-tsgolint は同じ oxc リリース列で動くので揃えて上げる
@@ -41,13 +41,6 @@
       groupName: "oxc toolchain",
       groupSlug: "oxc-toolchain",
       matchDepNames: ["oxlint", "oxfmt", "oxlint-tsgolint"],
-      separateMajorMinor: false,
-    },
-    // cf はビルドを wrangler に任せ、wrangler に下限の版を求めるので、揃えて上げる
-    {
-      groupName: "cloudflare toolchain",
-      groupSlug: "cloudflare-toolchain",
-      matchDepNames: ["cf", "wrangler"],
       separateMajorMinor: false,
     },
     {

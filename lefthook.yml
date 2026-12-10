@@ -15,7 +15,6 @@ pre-commit:
         esac
     01_format:
       run: bun run format:check
-    # typecheck が .cloudflare/types/index.d.ts を作り、型を使う lint はそれを読むので、lint より先に置く。
     02_typecheck:
       run: bun run typecheck
     03_lint:

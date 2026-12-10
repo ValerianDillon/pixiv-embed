@@ -1,6 +1,6 @@
 // pixiv の ajax の応答の型と取得。型は 2026-12-09 に実測した JSON (test/fixtures/) から、使う項目だけを書いた。
 
-import { toProxyPath } from "./proxy";
+import { toPximgPath } from "./pximg";
 
 export const PIXIV_ORIGIN = "https://www.pixiv.net";
 
@@ -12,8 +12,9 @@ export const UPSTREAM_HEADERS = {
   Referer: `${PIXIV_ORIGIN}/`,
 } as const;
 
-// Discord はプレビューの取得全体を 10 秒で打ち切る。作品情報とページの一覧を順に取っても収まるよう、1 回を 3 秒にする。
-export const AJAX_TIMEOUT_MS = 3_000;
+// 作品情報かページの一覧の 1 回の取得 (アカウントの試し直しを含む) を待つ時間。
+// 作品ごとの処理は同時に数件しか動かないので、pixiv が応答しないときに枠を握り続けないよう区切る。
+export const AJAX_TIMEOUT_MS = 10_000;
 
 export interface IllustBody {
   illustId: string;
@@ -143,7 +144,7 @@ export interface Session {
   value: string;
 }
 
-// pixiv にログインしたアカウントの PHPSESSID の値。Worker の secret PIXIV_COOKIES に、改行かカンマで区切って置く。
+// pixiv にログインしたアカウントの PHPSESSID の値。環境変数 PIXIV_COOKIES に、改行かカンマで区切って置く。
 // Cookie の header に入れるので、header を壊す文字を含む値は、区切りの間ごと捨てる (空白で分けると、壊れた値の切れ端を使ってしまう)。
 // 捨てた項目も順番を数え、ログの番号が PIXIV_COOKIES の並びと合うようにする。
 export function parseSessions(raw: string | undefined): Session[] {
@@ -162,7 +163,7 @@ export function parseSessions(raw: string | undefined): Session[] {
 
 // 1 つのアカウントに取得を寄せないよう、要求ごとに最初に使うアカウントをずらす。
 // 作品情報とページの一覧で数を分ける。1 つの数を両方で進めると、アカウントが 2 つのとき、作品情報はいつも同じアカウントから、ページの一覧はいつももう一方から始まる。
-// isolate ごとの値で、isolate が作り直されると 0 に戻るが、偏りが減れば足りる。
+// プロセスの中だけの値で、再起動すると 0 に戻るが、偏りが減れば足りる。
 const rotations = new Map<string, number>();
 
 // 試す順。アカウントを順に試し、最後にログインせずに試す (null)。
@@ -277,9 +278,9 @@ export function parseIllustFor(id: string): (body: unknown) => IllustBody | null
   };
 }
 
-// 画像の URL が無いか代理取得に使えない形なのは、年齢制限のある作品へのログインしていない取得への応答と見ている (未確認)。
+// 画像の URL が無いか取得を許さない形なのは、年齢制限のある作品へのログインしていない取得への応答と見ている (未確認)。
 function illustMissingImages(illust: IllustBody): number {
-  return toProxyPath(illust.urls.regular) === null ? 1 : 0;
+  return toPximgPath(illust.urls.regular) === null ? 1 : 0;
 }
 
 // 1 ページでも使える URL が無いか、作品のページ数より一覧が短ければ、ページ指定やギャラリーで欠けるので、次のアカウントで試し直す。
@@ -287,7 +288,7 @@ function illustMissingImages(illust: IllustBody): number {
 export function pagesMissingImages(pages: PageBody[], pageCount: number): number {
   const unusable = pages
     .slice(0, pageCount)
-    .filter((page) => toProxyPath(page.urls.regular) === null).length;
+    .filter((page) => toPximgPath(page.urls.regular) === null).length;
   return unusable + Math.max(0, pageCount - pages.length);
 }
 

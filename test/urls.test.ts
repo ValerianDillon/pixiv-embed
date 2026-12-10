@@ -1,0 +1,77 @@
+import { describe, expect, test } from "bun:test";
+
+import { extractLinks } from "../src/urls";
+
+describe("extractLinks", () => {
+  test("作品ページ、言語付きの path、ページ指定、旧形式の URL を取り出す", () => {
+    expect(
+      extractLinks(
+        "https://www.pixiv.net/artworks/1 と https://pixiv.net/en/artworks/2/3 と https://www.pixiv.net/member_illust.php?mode=medium&illust_id=4",
+      ),
+    ).toEqual({
+      artworks: [
+        { id: "1", page: null },
+        { id: "2", page: 3 },
+        { id: "4", page: null },
+      ],
+      hasOtherLinks: false,
+    });
+  });
+
+  test("末尾の句読点と閉じ括弧は URL に含めない", () => {
+    expect(extractLinks("(https://www.pixiv.net/artworks/5). 見て!").artworks).toEqual([
+      { id: "5", page: null },
+    ]);
+  });
+
+  test("4 つ目以降の作品と、同じ作品の 2 つ目の URL には応えない", () => {
+    const content = [1, 1, 2, 3, 4].map((id) => `https://www.pixiv.net/artworks/${id}`).join(" ");
+    expect(extractLinks(content)).toEqual({
+      artworks: [
+        { id: "1", page: null },
+        { id: "2", page: null },
+        { id: "3", page: null },
+      ],
+      hasOtherLinks: true,
+    });
+  });
+
+  test("<URL>、||URL||、コードの中の URL には応えず、ほかのリンクとして数える", () => {
+    for (const content of [
+      "<https://www.pixiv.net/artworks/6>",
+      "||https://www.pixiv.net/artworks/6||",
+      "`https://www.pixiv.net/artworks/6`",
+      "```\nhttps://www.pixiv.net/artworks/6\n```",
+    ]) {
+      expect(extractLinks(content)).toEqual({ artworks: [], hasOtherLinks: true });
+    }
+  });
+
+  test("pixiv の作品でない URL は、ほかのリンクとして数える", () => {
+    expect(
+      extractLinks(
+        "https://www.pixiv.net/artworks/7 https://www.pixiv.net/users/1 https://example.com/",
+      ),
+    ).toEqual({ artworks: [{ id: "7", page: null }], hasOtherLinks: true });
+  });
+
+  test.each([
+    "https://www.pixiv.net/artworks/0",
+    "https://www.pixiv.net/artworks/abc",
+    "https://www.pixiv.net/artworks/1234567890123",
+    "https://evil.example/artworks/1",
+    "https://www.pixiv.net.evil.example/artworks/1",
+  ])("作品 ID として扱えない URL には応えない: %s", (content) => {
+    expect(extractLinks(content).artworks).toEqual([]);
+  });
+
+  test("範囲外のページ番号は指定なしとして扱う", () => {
+    expect(extractLinks("https://www.pixiv.net/artworks/8/0").artworks).toEqual([
+      { id: "8", page: null },
+    ]);
+  });
+
+  test("URL の無い本文には何も返さない", () => {
+    expect(extractLinks("pixiv の作品 123")).toEqual({ artworks: [], hasOtherLinks: false });
+  });
+});
