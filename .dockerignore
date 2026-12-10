@@ -6,6 +6,7 @@ test
 docs
 *.md
 **/.env*
+**/.dev.vars*
 Dockerfile*
 .dockerignore
 .markdownlint-cli2.jsonc

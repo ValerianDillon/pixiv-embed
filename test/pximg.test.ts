@@ -113,6 +113,7 @@ describe("fetchImage", () => {
 
   test("Content-Length が上限を超えていれば読まずに捨てる", async () => {
     let pulls = 0;
+    let cancelled = false;
     stub.routes[`https://i.pximg.net/${IMG_PATH}`] = () =>
       new Response(
         new ReadableStream(
@@ -121,6 +122,9 @@ describe("fetchImage", () => {
               pulls += 1;
               controller.enqueue(new Uint8Array(600));
             },
+            cancel() {
+              cancelled = true;
+            },
           },
           { highWaterMark: 0 },
         ),
@@ -128,5 +132,6 @@ describe("fetchImage", () => {
       );
     expect(await fetchImage(IMG_PATH, 1000)).toBeNull();
     expect(pulls).toBe(0);
+    expect(cancelled).toBe(true);
   });
 });

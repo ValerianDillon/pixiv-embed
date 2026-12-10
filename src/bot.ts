@@ -81,6 +81,8 @@ export function createClient(deps: BotDeps): Client {
     // 受け取ったメッセージと、その送り手の利用者とメンバーを discord.js に保持させない。既定ではメッセージを
     // チャンネルごとに 200 件、送り手を上限なく保持し、pixiv の URL の無いメッセージのものも残る。
     // MessageCreate は保持しなくても届く。bot 自身のメンバーは、チャンネルの権限を求めるのに要るので残す。
+    // 送り直した要求を Discord が同じ返信と見分けられるよう、返信ごとに nonce を付けて、重複を受け付けないようにさせる。
+    enforceNonce: true,
     makeCache: Options.cacheWithLimits({
       ...Options.DefaultMakeCacheSettings,
       MessageManager: 0,
@@ -128,7 +130,17 @@ export function createClient(deps: BotDeps): Client {
     )
       return;
     const ctx = {
-      ageRestricted: () => isAgeRestricted(channel),
+      // チャンネルの種類を変えると discord.js は object を置き換えるので、確認のたびに cache から引き直す。
+      // 消されたチャンネルは年齢制限が無いものとして扱う (送信も失敗する)。
+      ageRestricted: () => {
+        const current = client.channels.cache.get(channel.id);
+        return (
+          current !== undefined &&
+          current.isTextBased() &&
+          !current.isDMBased() &&
+          isAgeRestricted(current)
+        );
+      },
       canAttach: perms.has(PermissionFlagsBits.AttachFiles),
       posterId: message.author.id,
     };
@@ -149,7 +161,11 @@ export function createClient(deps: BotDeps): Client {
           if (payload === null) return;
           await message.reply({
             components: payload.components,
-            files: payload.files.map((f) => ({ attachment: Buffer.from(f.data), name: f.name })),
+            // 複製せずに、取った画像の領域をそのまま渡す。
+            files: payload.files.map((f) => ({
+              attachment: Buffer.from(f.data.buffer, f.data.byteOffset, f.data.byteLength),
+              name: f.name,
+            })),
             flags: MessageFlags.IsComponentsV2,
             allowedMentions: NO_MENTIONS,
           });
