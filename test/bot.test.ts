@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import type { Client, RateLimitData, REST, RESTOptions } from "discord.js";
-import { Message, MessageFlags } from "discord.js";
+import { ComponentType, Message, MessageFlags } from "discord.js";
 
 import {
   createClient,
@@ -145,6 +145,30 @@ describe("postReply", () => {
       enforce_nonce: true,
     });
     expect(bodies[0]).toHaveProperty("nonce");
+  });
+
+  test("コンポーネントと画像を multipart で送り、画像は Media Gallery から指せる名前で添付する", async () => {
+    const { client, bodies } = clientOf(200);
+    const components = [{ type: ComponentType.TextDisplay, content: "作品" }] as const;
+    await postReply(
+      messageOf(client),
+      replyOptions({
+        components: [...components],
+        files: [{ name: "1_p0.jpg", data: new Uint8Array([1, 2, 3]) }],
+      }),
+    );
+    const form = bodies[0];
+    if (!(form instanceof FormData)) throw new Error("multipart で送っていない");
+    const json = form.get("payload_json");
+    if (typeof json !== "string") throw new Error("本文を送っていない");
+    expect(JSON.parse(json)).toMatchObject({
+      components: [{ type: ComponentType.TextDisplay, content: "作品" }],
+      attachments: [{ id: "0" }],
+    });
+    const file = form.get("files[0]");
+    if (!(file instanceof Blob)) throw new Error("画像を添付していない");
+    expect(file.name).toBe("1_p0.jpg");
+    expect([...(await file.bytes())]).toEqual([1, 2, 3]);
   });
 
   test("短い送信の制限による待ちと送り直しが続いても、締め切りで見切り、その後は送り直さない", async () => {

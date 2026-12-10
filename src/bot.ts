@@ -119,8 +119,9 @@ export function rejectLongRateLimit(data: RateLimitData): boolean {
 // 続けるので、送信の制限を受けたチャンネルへの返信が作業の枠を持ち続け、ほかのチャンネルへの返信まで止める。
 // そこで message.reply と同じ本文を作り、REST に締め切りの signal と一緒に渡す。締め切りの後の送り直しは、signal が
 // 止めた fetch として送らずに失敗する。
-// 返信が作業の枠を持つのは、REST の要求が終わるまで (締め切りと、5 秒以下の待ち 1 回まで) とする。締め切りで枠だけを
-// 空けると、REST が待ちのあいだ画像を持ち続け、枠の数を超えて画像がメモリに残るため。
+// 返信が作業の枠を持つのは、REST の要求が終わるまでとする。締め切りで枠だけを空けると、REST が待ちのあいだ画像を
+// 持ち続け、枠の数を超えて画像がメモリに残るため。締め切りの後も、その時点の待ち (チャンネルの制限の待ちに全体の制限の
+// 待ちが続くときは、その両方) が終わるまでは枠を持つが、1 回の待ちは 5 秒以下に抑えている。
 export async function postReply(
   message: Message,
   options: MessageReplyOptions,
