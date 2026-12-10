@@ -23,8 +23,8 @@ function imagesOf(size = 3, fail: string[] = []) {
   return { fetcher, requests };
 }
 
-const plain: ChannelContext = { ageRestricted: () => false, canAttach: true, posterId: "42" };
-const adult: ChannelContext = { ageRestricted: () => true, canAttach: true, posterId: "42" };
+const plain: ChannelContext = { ageRestricted: async () => false, canAttach: true, posterId: "42" };
+const adult: ChannelContext = { ageRestricted: async () => true, canAttach: true, posterId: "42" };
 const names = (files: FetchedImage[] | undefined) => files?.map((f) => f.name);
 
 describe("buildReply", () => {
@@ -111,7 +111,7 @@ describe("buildReply", () => {
     const reply = await buildReply(
       { id: "900000003", page: null },
       loaderOf({ illust: { ...tall, xRestrict: 1 }, pages: tallPages }),
-      { ...plain, ageRestricted: () => restricted },
+      { ...plain, ageRestricted: async () => restricted },
       flipping,
     );
     expect(requests).toHaveLength(2);
@@ -132,7 +132,7 @@ describe("buildReply", () => {
     const reply = await buildReply(
       { id: "900000003", page: null },
       loaderOf({ illust: tall, pages: tallPages }),
-      { ...plain, ageRestricted: () => restricted },
+      { ...plain, ageRestricted: async () => restricted },
       flipping,
     );
     expect(requests).toHaveLength(2);

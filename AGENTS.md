@@ -23,6 +23,7 @@ docker build -t pixiv-embed:local .   # 本番と同じイメージ。DISCORD_TO
 
 - R-18 と R-18G の作品 (`xRestrict` が 0 でない作品) の画像、説明文、タグは、年齢制限の付いたチャンネルでだけ出す (`showsFullContent`)。持ち主と決めた方針で、理由は README の「年齢制限のある作品」の節にある。年齢制限の無いチャンネルでも画像や本文を出す変更はしない。
 - 年齢制限の無いチャンネルでも、作品名、作者名、リンクは出す。作品があることは隠さない。
+- チャンネルの年齢制限は discord.js の cache から読まず、`fetchAgeRestricted` で Discord の API から読む。cache は Gateway の再接続のあいだの変更を受け取っていないことがあり、チャンネルの種類を変えると object も置き換わる。
 
 ## pixiv への取得
 

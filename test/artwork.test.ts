@@ -81,6 +81,15 @@ describe("作品情報の保存", () => {
     expect(count).toEqual({ illust: 2, pages: 2 });
   });
 
+  test("ページの一覧が揃っていても、作品情報が partial なら保存しない", async () => {
+    const missing = { ...tall, urls: { regular: null } };
+    const { fetchers, count } = fakeFetchers(() => ({ ok: true, body: missing, partial: true }));
+    const loader = createArtworkLoader([], fetchers);
+    await loader.load("900000003");
+    await loader.load("900000003");
+    expect(count).toEqual({ illust: 2, pages: 2 });
+  });
+
   test("作品情報が揃っていても、ページの一覧が partial なら保存しない", async () => {
     const holes = tallPages.map((p) => ({ ...p, urls: { regular: null } }));
     const { fetchers, count } = fakeFetchers(

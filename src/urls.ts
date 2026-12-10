@@ -55,7 +55,7 @@ function parseArtworkUrl(raw: string): ArtworkRef | null {
 function hiddenRanges(content: string): [number, number][] {
   const ranges: [number, number][] = [];
   let masked = content;
-  for (const pattern of [/```[\s\S]*?```/g, /`[^`\n]+`/g]) {
+  for (const pattern of [/```[\s\S]*?```/g, /``[^\n]+?``/g, /`[^`\n]+`/g]) {
     for (const match of masked.matchAll(pattern)) {
       const end = match.index + match[0].length;
       ranges.push([match.index, end]);

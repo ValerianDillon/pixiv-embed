@@ -1,12 +1,6 @@
 // Discord の Gateway からメッセージを受け、pixiv の作品 URL に返信する。
 
-import type {
-  ButtonInteraction,
-  GuildMember,
-  GuildTextBasedChannel,
-  Message,
-  User,
-} from "discord.js";
+import type { ButtonInteraction, GuildMember, Message, User } from "discord.js";
 import {
   Client,
   Events,
@@ -39,9 +33,20 @@ const SWEEP_INTERVAL_MS = 60 * 1000;
 // pixiv の作品名や本文の @everyone や @here は、Markdown の打ち消しでは止まらないため。
 const NO_MENTIONS = { parse: [], repliedUser: false } as const;
 
-export function isAgeRestricted(channel: GuildTextBasedChannel): boolean {
-  if (channel.isThread()) return channel.parent?.nsfw === true;
-  return "nsfw" in channel && channel.nsfw;
+// 年齢制限は、discord.js の cache ではなく、そのたびに Discord の API から読む。cache は Gateway の再接続のあいだの変更を
+// まだ受け取っていないことがあり、チャンネルの種類を変えると object も置き換わるので、送信の直前の判定に使えない。
+// 読めないとき (チャンネルが消された、API が失敗した) は、年齢制限が無いものとして扱う。
+export async function fetchAgeRestricted(client: Client, channelId: string): Promise<boolean> {
+  try {
+    const current = await client.channels.fetch(channelId, { force: true });
+    if (current === null || !current.isTextBased() || current.isDMBased()) return false;
+    if (!current.isThread()) return "nsfw" in current && current.nsfw;
+    if (current.parentId === null) return false;
+    const parent = await client.channels.fetch(current.parentId, { force: true });
+    return parent !== null && "nsfw" in parent && parent.nsfw;
+  } catch {
+    return false;
+  }
 }
 
 function errorName(error: unknown): string {
@@ -63,7 +68,17 @@ async function handleDelete(interaction: ButtonInteraction): Promise<void> {
     return;
   }
   await interaction.deferUpdate();
-  await interaction.message.delete();
+  try {
+    await interaction.message.delete();
+  } catch (error) {
+    // ロックしてアーカイブしたスレッドなど、bot が消せない場所では、押した人にそれを伝える。
+    console.warn(`返信を削除できない (${errorName(error)})`);
+    await interaction.followUp({
+      content:
+        "この返信を削除できなかった。メッセージの管理の権限を持つ人が、Discord の画面から削除できる。",
+      flags: MessageFlags.Ephemeral,
+    });
+  }
 }
 
 export interface BotDeps {
@@ -78,7 +93,8 @@ export function createClient(deps: BotDeps): Client {
       GatewayIntentBits.GuildMessages,
       GatewayIntentBits.MessageContent,
     ],
-    // 受け取ったメッセージと、その送り手の利用者とメンバーを discord.js に保持させない。既定ではメッセージを
+    // 受け取ったメッセージと、その送り手の利用者とメンバーを discord.js に保持させない。保持するのは、権限を求めるのに要る
+    // サーバ、チャンネル、ロールと、bot 自身である。既定ではメッセージを
     // チャンネルごとに 200 件、送り手を上限なく保持し、pixiv の URL の無いメッセージのものも残る。
     // MessageCreate は保持しなくても届く。bot 自身のメンバーは、チャンネルの権限を求めるのに要るので残す。
     // 送り直した要求を Discord が同じ返信と見分けられるよう、返信ごとに nonce を付けて、重複を受け付けないようにさせる。
@@ -91,6 +107,11 @@ export function createClient(deps: BotDeps): Client {
         maxSize: 0,
         keepOverLimit: (member: GuildMember) => member.id === member.client.user.id,
       },
+      // サーバに入ったときに届く、通話の参加者、スレッドの参加者、イベントの作成者なども、bot は使わないので保持しない。
+      VoiceStateManager: 0,
+      ThreadMemberManager: 0,
+      GuildScheduledEventManager: 0,
+      PresenceManager: 0,
     }),
   });
   const queue = new WorkQueue(CONCURRENCY, MAX_WAITING);
@@ -130,17 +151,7 @@ export function createClient(deps: BotDeps): Client {
     )
       return;
     const ctx = {
-      // チャンネルの種類を変えると discord.js は object を置き換えるので、確認のたびに cache から引き直す。
-      // 消されたチャンネルは年齢制限が無いものとして扱う (送信も失敗する)。
-      ageRestricted: () => {
-        const current = client.channels.cache.get(channel.id);
-        return (
-          current !== undefined &&
-          current.isTextBased() &&
-          !current.isDMBased() &&
-          isAgeRestricted(current)
-        );
-      },
+      ageRestricted: () => fetchAgeRestricted(client, channel.id),
       canAttach: perms.has(PermissionFlagsBits.AttachFiles),
       posterId: message.author.id,
     };

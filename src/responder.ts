@@ -16,8 +16,8 @@ export const MAX_TOTAL_IMAGE_BYTES = 24 * 1024 * 1024;
 
 export interface ChannelContext {
   // チャンネル (スレッドなら親のチャンネル) に今、年齢制限が付いているか。
-  // 値ではなく関数で受け、画像を取り終えた後にもう一度読む。
-  ageRestricted: () => boolean;
+  // 値ではなく関数で受け、画像を取り終えた後にもう一度読む。読めないときは false を返す。
+  ageRestricted: () => Promise<boolean>;
   // bot がこのチャンネルでファイルを添付できるか。
   canAttach: boolean;
   // URL を貼った人の利用者 ID。
@@ -40,12 +40,12 @@ export async function buildReply(
 ): Promise<ReplyPayload | null> {
   const artwork = await loader.load(ref.id);
   if (artwork === null) return null;
-  const adult = ctx.ageRestricted();
+  const adult = await ctx.ageRestricted();
   const reply = await compose(ref, artwork, ctx, adult, fetchImg);
   // 画像を取るあいだ (最大で数十秒) にチャンネルの年齢制限が外されたら、年齢制限の無いチャンネルとして組み直す。
   // この確認から Discord が受け付けるまで (discord.js の送信の順番待ちと 429 の後の送り直しを含む) に外された場合は防げない。
   // Discord の API には、チャンネルの状態を条件にした送信が無いため。
-  if (adult && !showsFullContent(artwork.illust, false) && !ctx.ageRestricted()) {
+  if (adult && !showsFullContent(artwork.illust, false) && !(await ctx.ageRestricted())) {
     return compose(ref, artwork, ctx, false, fetchImg);
   }
   return reply;
