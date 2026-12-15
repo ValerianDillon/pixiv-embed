@@ -20,7 +20,7 @@ export interface ChannelContext {
   ageRestricted: () => Promise<boolean>;
   // bot がこのチャンネルでファイルを添付できるか。
   canAttach: boolean;
-  // URL を貼った人の利用者 ID。
+  // 返信を出させた人 (URL を貼った人か、メニューのコマンドを使った人) の利用者 ID。
   posterId: string;
 }
 

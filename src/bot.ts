@@ -1,20 +1,27 @@
-// Discord の Gateway からメッセージを受け、pixiv の作品 URL に返信する。
+// Discord の Gateway からメッセージと、メッセージのメニューのコマンドを受け、pixiv の作品 URL に返信する。
 
 import type {
   ButtonInteraction,
   GuildMember,
+  GuildTextBasedChannel,
   Message,
+  MessageApplicationCommandData,
+  MessageContextMenuCommandInteraction,
   MessageReplyOptions,
+  PermissionsBitField,
   RateLimitData,
   REST,
   User,
 } from "discord.js";
 import {
   ActivityType,
+  ApplicationCommandType,
+  ApplicationIntegrationType,
   ChannelType,
   Client,
   Events,
   GatewayIntentBits,
+  InteractionContextType,
   MessageFlags,
   MessagePayload,
   Options,
@@ -30,6 +37,7 @@ import { fetchImage } from "./pximg";
 import { DELETE_BUTTON_PREFIX } from "./render";
 import type { ImageFetcher, ReplyPayload } from "./responder";
 import { buildReply, MAX_IMAGE_BYTES } from "./responder";
+import type { ExtractedLinks } from "./urls";
 import { extractLinks } from "./urls";
 
 // 制限の数は、持ち主のサーバでの利用 (数人が時々貼る) に余裕を持たせた値である。
@@ -157,7 +165,8 @@ function errorName(error: unknown): string {
   return error instanceof Error ? error.name : "不明";
 }
 
-// 削除のボタン。URL を貼った人と、チャンネルでメッセージの管理の権限を持つ人だけが押せる。
+// 削除のボタン。返信を出させた人 (URL を貼った人か、メニューのコマンドを使った人) と、チャンネルでメッセージの管理の
+// 権限を持つ人だけが押せる。
 async function handleDelete(interaction: ButtonInteraction): Promise<void> {
   const posterId = interaction.customId.slice(DELETE_BUTTON_PREFIX.length);
   const allowed =
@@ -165,7 +174,7 @@ async function handleDelete(interaction: ButtonInteraction): Promise<void> {
     interaction.memberPermissions?.has(PermissionFlagsBits.ManageMessages) === true;
   if (!allowed) {
     await interaction.reply({
-      content: "削除できるのは、URL を貼った人と、メッセージの管理の権限を持つ人だけである。",
+      content: "削除できるのは、この返信を出させた人と、メッセージの管理の権限を持つ人だけである。",
       flags: MessageFlags.Ephemeral,
     });
     return;
@@ -185,6 +194,54 @@ async function handleDelete(interaction: ButtonInteraction): Promise<void> {
       flags: MessageFlags.Ephemeral,
     });
   }
+}
+
+// メッセージを右クリックしたときの「アプリ」のメニューに出すコマンド。bot が自動で応えなかったメッセージ
+// (送信の制限で省いた、bot が入る前に貼られた、bot のメッセージ) にも、利用者が返信を出させられる。
+// サーバの中だけで使える。DM では年齢制限を確認できないため。
+export const EMBED_COMMAND: MessageApplicationCommandData = {
+  type: ApplicationCommandType.Message,
+  name: "pixiv の埋め込みを出す",
+  contexts: [InteractionContextType.Guild],
+  integrationTypes: [ApplicationIntegrationType.GuildInstall],
+};
+
+export interface AnswerOutcome {
+  // メッセージの中の、応える作品の数。
+  found: number;
+  // 返信を送った作品の数。
+  answered: number;
+  // 1 人が 1 分に応えさせられる数を超えて、応えなかった作品の数。
+  limited: number;
+}
+
+// コマンドを使った人にだけ見える、結果の通知。
+export function describeOutcome(outcome: AnswerOutcome): string {
+  if (outcome.answered === outcome.found) return `${outcome.answered} 件の作品に返信した。`;
+  const lines = [`${outcome.found} 件の作品のうち、${outcome.answered} 件に返信した。`];
+  if (outcome.limited > 0)
+    lines.push(
+      `1 人が 1 分に出せる作品は ${USER_LIMIT} 件までなので、${outcome.limited} 件を省いた。`,
+    );
+  if (outcome.found - outcome.answered - outcome.limited > 0)
+    lines.push("残りは、作品を取れなかったか、混み合っていたか、返信を送れなかった。");
+  return lines.join("\n");
+}
+
+// bot がこのチャンネルで返信を送れるか。送れないチャンネルでは送信を試みない。無効な要求の上限は IP ごとに数えられ、
+// 自宅の出口の IP をほかの bot と共有するので、失敗する送信を繰り返さない。返信には、元のメッセージの履歴を読む権限が要る。
+function canReply(channel: GuildTextBasedChannel, perms: Readonly<PermissionsBitField>): boolean {
+  const send = channel.isThread()
+    ? PermissionFlagsBits.SendMessagesInThreads
+    : PermissionFlagsBits.SendMessages;
+  if (!perms.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory, send]))
+    return false;
+  // ロックされたスレッドには、スレッドの管理の権限が無いと送れない。
+  return !(
+    channel.isThread() &&
+    channel.locked === true &&
+    !perms.has(PermissionFlagsBits.ManageThreads)
+  );
 }
 
 export interface BotDeps {
@@ -238,43 +295,24 @@ export function createClient(deps: BotDeps): Client {
   setInterval(() => rate.sweep(), SWEEP_INTERVAL_MS).unref();
   const fetchImg = deps.fetchImage ?? cachingFetcher(fetchImage, MAX_IMAGE_BYTES);
 
-  async function handleMessage(message: Message): Promise<void> {
-    // bot、webhook、システムのメッセージと DM には応えない。DM は年齢制限を付けられないため。
-    if (message.author.bot || message.webhookId !== null || message.system || !message.inGuild())
-      return;
-    const links = extractLinks(message.content);
-    if (links.artworks.length === 0) return;
-
-    const channel = message.channel;
-    const me = client.user;
-    if (me === null) return;
-    const perms = channel.permissionsFor(me);
-    const send = channel.isThread()
-      ? PermissionFlagsBits.SendMessagesInThreads
-      : PermissionFlagsBits.SendMessages;
-    // 送れないチャンネルでは何もしない。無効な要求の上限は IP ごとに数えられ、自宅の出口の IP をほかの bot と共有するので、失敗する送信を繰り返さない。
-    // 返信には、元のメッセージの履歴を読む権限が要る。
-    if (
-      perms === null ||
-      !perms.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory, send])
-    )
-      return;
-    // ロックされたスレッドには、スレッドの管理の権限が無いと送れない。
-    if (
-      channel.isThread() &&
-      channel.locked === true &&
-      !perms.has(PermissionFlagsBits.ManageThreads)
-    )
-      return;
+  // メッセージの作品に返信する。requesterId は、回数を数え、返信の削除のボタンを押せる人である。
+  async function answer(
+    message: Message<true>,
+    links: ExtractedLinks,
+    requesterId: string,
+    perms: Readonly<PermissionsBitField>,
+  ): Promise<AnswerOutcome> {
     const ctx = {
-      ageRestricted: () => fetchAgeRestricted(client.rest, channel.id),
+      ageRestricted: () => fetchAgeRestricted(client.rest, message.channelId),
       canAttach: perms.has(PermissionFlagsBits.AttachFiles),
-      posterId: message.author.id,
+      posterId: requesterId,
     };
-
-    let answered = 0;
+    const outcome: AnswerOutcome = { found: links.artworks.length, answered: 0, limited: 0 };
     for (const ref of links.artworks) {
-      if (!rate.take(message.author.id)) continue;
+      if (!rate.take(requesterId)) {
+        outcome.limited += 1;
+        continue;
+      }
       let sent = false;
       try {
         // 作品の順に返信が並ぶよう、1 つのメッセージの作品は順に処理する。
@@ -290,15 +328,18 @@ export function createClient(deps: BotDeps): Client {
         // 1 作品の失敗で、同じメッセージの残りの作品を諦めない。
         console.warn(`作品 ${ref.id} に返信できない (${errorName(error)})`);
       } finally {
-        if (sent) answered += 1;
+        if (sent) outcome.answered += 1;
       }
     }
 
     // pixiv 自身の埋め込みは 1 枚目を切り抜いて出し、bot の返信と重なる。
     // SUPPRESS_EMBEDS はメッセージのすべての埋め込みを消すので、リンクがすべて bot が応えた作品だったときだけ付ける。
+    // bot と webhook のメッセージ (メニューのコマンドでだけ応える) は、本文のリンクと関係の無い埋め込みを自分で付けうるので消さない。
     if (
-      answered > 0 &&
-      answered === links.artworks.length &&
+      !message.author.bot &&
+      message.webhookId === null &&
+      outcome.answered > 0 &&
+      outcome.answered === outcome.found &&
       !links.hasOtherLinks &&
       perms.has(PermissionFlagsBits.ManageMessages)
     ) {
@@ -308,6 +349,53 @@ export function createClient(deps: BotDeps): Client {
         console.warn(`元のメッセージの埋め込みを消せない (${errorName(error)})`);
       }
     }
+    return outcome;
+  }
+
+  async function handleMessage(message: Message): Promise<void> {
+    // bot、webhook、システムのメッセージと DM には応えない。DM は年齢制限を付けられないため。
+    if (message.author.bot || message.webhookId !== null || message.system || !message.inGuild())
+      return;
+    const links = extractLinks(message.content);
+    if (links.artworks.length === 0) return;
+    const me = client.user;
+    if (me === null) return;
+    const perms = message.channel.permissionsFor(me);
+    if (perms === null || !canReply(message.channel, perms)) return;
+    await answer(message, links, message.author.id, perms);
+  }
+
+  // メニューのコマンド。自動の返信と違い、bot と webhook のメッセージにも応える。使った人が選んだメッセージだからである。
+  // 結果は使った人にだけ見える応答で知らせ、作品への返信は自動の返信と同じく、元のメッセージへの返信として送る。
+  async function handleEmbedCommand(
+    interaction: MessageContextMenuCommandInteraction,
+  ): Promise<void> {
+    // 応答は 3 秒以内に要るので、作品を取る前に「考え中」を返す。
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const message = interaction.targetMessage;
+    const links = extractLinks(message.content);
+    let text: string;
+    // チャンネルを先に見る。チャンネルが discord.js の cache に無いと、その種類 (スレッドか、ロックされているか) を
+    // 確認できず、送れるかを決められないので、URL の有無より先に送れないと伝える。
+    if (
+      interaction.channel === null ||
+      !interaction.channel.isTextBased() ||
+      interaction.channel.isDMBased() ||
+      !message.inGuild() ||
+      !canReply(interaction.channel, interaction.appPermissions)
+    ) {
+      text = "bot がこのチャンネルに返信を送れない。";
+    } else if (message.system) {
+      // システムのメッセージ (参加の通知など) には、Discord が返信を受け付けない。
+      text = "このメッセージには返信できない。";
+    } else if (links.artworks.length === 0) {
+      text = "このメッセージには、応えられる pixiv の作品の URL が無い。";
+    } else {
+      text = describeOutcome(
+        await answer(message, links, interaction.user.id, interaction.appPermissions),
+      );
+    }
+    await interaction.editReply({ content: text, allowedMentions: NO_MENTIONS });
   }
 
   client.on(Events.MessageCreate, (message) => {
@@ -316,6 +404,15 @@ export function createClient(deps: BotDeps): Client {
     });
   });
   client.on(Events.InteractionCreate, (interaction) => {
+    if (
+      interaction.isMessageContextMenuCommand() &&
+      interaction.commandName === EMBED_COMMAND.name
+    ) {
+      handleEmbedCommand(interaction).catch((error: unknown) => {
+        console.warn(`メニューのコマンドに応えられない (${errorName(error)})`);
+      });
+      return;
+    }
     if (!interaction.isButton() || !interaction.customId.startsWith(DELETE_BUTTON_PREFIX)) return;
     handleDelete(interaction).catch((error: unknown) => {
       console.warn(`返信を削除できない (${errorName(error)})`);
@@ -323,6 +420,11 @@ export function createClient(deps: BotDeps): Client {
   });
   client.once(Events.ClientReady, (ready) => {
     console.log(`Discord に ${ready.user.tag} として接続した`);
+    // 起動のたびに 1 回、bot のコマンドの一覧をこの 1 件で置き換える。一覧は Discord の側に残るので、コードから消したコマンドも消える。
+    // 失敗しても試し直さない。前の起動で登録した一覧が Discord に残り、次の起動でまた置き換える。
+    ready.application.commands.set([EMBED_COMMAND]).catch((error: unknown) => {
+      console.warn(`メニューのコマンドを登録できない (${errorName(error)})`);
+    });
   });
   return client;
 }

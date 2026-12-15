@@ -7,10 +7,23 @@ import type {
   REST,
   RESTOptions,
 } from "discord.js";
-import { ActivityType, ComponentType, Message, MessageFlags } from "discord.js";
+import {
+  ActivityType,
+  ApplicationCommandType,
+  ApplicationIntegrationType,
+  ComponentType,
+  Events,
+  InteractionContextType,
+  Message,
+  MessageFlags,
+  PermissionFlagsBits,
+  PermissionsBitField,
+} from "discord.js";
 
 import {
   createClient,
+  describeOutcome,
+  EMBED_COMMAND,
   fetchAgeRestricted,
   onUnauthorized,
   postReply,
@@ -259,5 +272,141 @@ describe("createClient", () => {
       const client = createClient({ loader: { load: async () => null }, version });
       expect(client.options.presence?.activities ?? []).toEqual([]);
     }
+  });
+});
+
+// メッセージのメニューのコマンドの偽物。応答を記録する。
+function commandOf(content: string, channel: unknown, extra: bigint[] = [], system = false) {
+  const replies: unknown[] = [];
+  const interaction = {
+    commandName: EMBED_COMMAND.name,
+    isMessageContextMenuCommand: () => true,
+    isButton: () => false,
+    deferReply: async (options: unknown) => {
+      replies.push({ defer: options });
+    },
+    editReply: async (options: unknown) => {
+      replies.push({ edit: options });
+    },
+    targetMessage: { content, inGuild: () => true, system },
+    channel,
+    appPermissions: new PermissionsBitField([
+      PermissionFlagsBits.ViewChannel,
+      PermissionFlagsBits.ReadMessageHistory,
+      ...extra,
+    ]),
+    user: { id: "1" },
+  };
+  return { interaction, replies };
+}
+
+async function run(interaction: unknown): Promise<void> {
+  const client = createClient({ loader: { load: async () => null } });
+  client.emit(Events.InteractionCreate, interaction as never);
+  // 応答の 2 回の await を待つ。
+  for (let i = 0; i < 5; i += 1) await Promise.resolve();
+}
+
+describe("メニューのコマンド", () => {
+  test("サーバの中だけで使える、メッセージのメニューのコマンドとして定める", () => {
+    expect(EMBED_COMMAND).toEqual({
+      type: ApplicationCommandType.Message,
+      name: "pixiv の埋め込みを出す",
+      contexts: [InteractionContextType.Guild],
+      integrationTypes: [ApplicationIntegrationType.GuildInstall],
+    });
+  });
+
+  test("接続したら、コマンドの一覧をこの 1 件で置き換える", async () => {
+    const client = createClient({ loader: { load: async () => null } });
+    const registered: unknown[] = [];
+    client.emit(Events.ClientReady, {
+      user: { tag: "bot#0000" },
+      application: {
+        commands: {
+          set: async (commands: unknown) => {
+            registered.push(commands);
+            return [];
+          },
+        },
+      },
+    } as never);
+    await Promise.resolve();
+    expect(registered).toEqual([[EMBED_COMMAND]]);
+  });
+
+  const textChannel = { isTextBased: () => true, isDMBased: () => false, isThread: () => false };
+
+  test("作品の URL が無いメッセージには、使った人にだけそう伝える", async () => {
+    const { interaction, replies } = commandOf("こんにちは", textChannel, [
+      PermissionFlagsBits.SendMessages,
+    ]);
+    await run(interaction);
+    expect(replies).toEqual([
+      { defer: { flags: MessageFlags.Ephemeral } },
+      {
+        edit: {
+          content: "このメッセージには、応えられる pixiv の作品の URL が無い。",
+          allowedMentions: { parse: [], repliedUser: false },
+        },
+      },
+    ]);
+  });
+
+  test("cache に無いチャンネルでは、URL の有無を見ずに送れないと伝える", async () => {
+    const { interaction, replies } = commandOf("こんにちは", null);
+    await run(interaction);
+    expect(replies.at(-1)).toEqual({
+      edit: {
+        content: "bot がこのチャンネルに返信を送れない。",
+        allowedMentions: { parse: [], repliedUser: false },
+      },
+    });
+  });
+
+  test("システムのメッセージには、返信を試みずに返信できないと伝える", async () => {
+    const { interaction, replies } = commandOf(
+      "https://www.pixiv.net/artworks/900000001",
+      textChannel,
+      [PermissionFlagsBits.SendMessages],
+      true,
+    );
+    await run(interaction);
+    expect(replies.at(-1)).toEqual({
+      edit: {
+        content: "このメッセージには返信できない。",
+        allowedMentions: { parse: [], repliedUser: false },
+      },
+    });
+  });
+
+  test("bot が送れないチャンネルでは、返信を試みずに使った人にだけそう伝える", async () => {
+    // 偽物の権限には送信の権限が無い。
+    const { interaction, replies } = commandOf(
+      "https://www.pixiv.net/artworks/900000001",
+      textChannel,
+    );
+    await run(interaction);
+    expect(replies.at(-1)).toEqual({
+      edit: {
+        content: "bot がこのチャンネルに返信を送れない。",
+        allowedMentions: { parse: [], repliedUser: false },
+      },
+    });
+  });
+});
+
+describe("describeOutcome", () => {
+  test("すべての作品に返信したら、その数だけを伝える", () => {
+    expect(describeOutcome({ found: 2, answered: 2, limited: 0 })).toBe("2 件の作品に返信した。");
+  });
+
+  test("返信しなかった作品があれば、回数の制限とそれ以外の理由を分けて伝える", () => {
+    expect(describeOutcome({ found: 3, answered: 1, limited: 1 })).toBe(
+      "3 件の作品のうち、1 件に返信した。\n1 人が 1 分に出せる作品は 10 件までなので、1 件を省いた。\n残りは、作品を取れなかったか、混み合っていたか、返信を送れなかった。",
+    );
+    expect(describeOutcome({ found: 2, answered: 0, limited: 2 })).toBe(
+      "2 件の作品のうち、0 件に返信した。\n1 人が 1 分に出せる作品は 10 件までなので、2 件を省いた。",
+    );
   });
 });

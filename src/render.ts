@@ -11,7 +11,8 @@ import { toPximgPath } from "./pximg";
 
 export const MAX_IMAGES = 10;
 export const TEXT_MAX_CHARS = 4000;
-// 削除のボタンの custom_id。後ろに URL を貼った人の利用者 ID を付け、押した人がその人かを確認する。
+// 削除のボタンの custom_id。後ろに返信を出させた人 (URL を貼った人か、メニューのコマンドを使った人) の利用者 ID を付け、
+// 押した人がその人かを確認する。
 export const DELETE_BUTTON_PREFIX = "pixiv-embed:delete:";
 
 const NAMED_ENTITIES: Record<string, string> = {
@@ -153,7 +154,7 @@ export interface ReplyInput {
   attachedNames: string[];
   // 画像を出さなかった理由。null なら、selection の画像を出そうとした。
   imagesWithheld: "age" | "permission" | null;
-  // URL を貼った人の利用者 ID。削除のボタンに入れる。
+  // 返信を出させた人の利用者 ID。削除のボタンに入れる。
   posterId: string;
 }
 
