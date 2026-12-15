@@ -133,10 +133,19 @@ export function parsePages(body: unknown): PageBody[] | null {
   return pages;
 }
 
-// ヘッダの値をログに出すときは、英数字と一部の記号だけを 60 文字まで残す。上流の任意の文字列をそのまま出さないため。
+// 応答のヘッダは、決まった形の値だけをログに出し、ほかは「その他」とする。上流の任意の文字列 (Cookie と同じ形の値を
+// 含みうる) をログに出さないため。Content-Type は charset などの引数を除いた種類だけ、cf-error-type は数字だけを出す。
+const HEADER_SHAPES: Record<string, RegExp> = {
+  "Content-Type": /^[a-z]+\/[a-z0-9.+-]{1,40}$/,
+  "cf-mitigated": /^[a-z]{1,20}$/,
+  "cf-error-type": /^\d{1,6}$/,
+};
+
 function headerForLog(res: Response, name: string): string {
   const value = res.headers.get(name);
-  return value === null ? "なし" : value.replaceAll(/[^\w./+;= -]/g, "").slice(0, 60);
+  if (value === null) return "なし";
+  const head = (name === "Content-Type" ? value.split(";")[0] : value)?.trim().toLowerCase() ?? "";
+  return HEADER_SHAPES[name]?.test(head) === true ? head : "その他";
 }
 
 export interface Session {

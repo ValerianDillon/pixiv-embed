@@ -27,6 +27,7 @@ Discord への投稿、bot の再起動、デプロイ先の設定の変更は�
 コンテナの場所が分からなければ、ユーザーに聞く。
 
 動作中のバージョンは、`/status` の `version` (Release のタグ、3 節) で分かる。
+`version` はイメージが環境変数 `APP_VERSION` に入れた値で、起動するときに上書きできるので、確かなバージョンには動いているイメージの digest を使う (`.ops/README.md` に手順があれば従う)。
 ただし `version` はイメージに入れた文字列なので、デプロイ先で入れ替わったかの根拠には、`.ops/README.md` の手順 (イメージの digest の照合など) を使う。
 
 ## 2. ログ
@@ -36,11 +37,13 @@ bot はログを標準出力と標準エラーにだけ出し、ファイルに�
 
 ```bash
 # Kubernetes
-kubectl logs -n <namespace> <Pod> --timestamps
-kubectl logs -n <namespace> <Pod> --timestamps --previous   # 再起動する前のコンテナ
+kubectl logs -n <namespace> <Pod> -c <コンテナ> --timestamps
+kubectl logs -n <namespace> <Pod> -c <コンテナ> --timestamps --previous   # 再起動する前のコンテナ
 # Docker
 docker logs --timestamps <コンテナ>
 ```
+
+`<コンテナ>` は bot のコンテナの名前である。Pod にコンテナが 1 つだけなら `-c` は省ける。
 
 - ログには、作品 ID、pixiv の取得先の path (画像のファイル名に付く英数字の並びは伏せる)、HTTP の状態、失敗の種類、pixiv のアカウントの順番 (`PIXIV_COOKIES` の何番目か) が出る。メッセージの本文、利用者 ID、チャンネル ID は出ない ([docs/privacy.md](../../../docs/privacy.md))。報告とは、時刻と作品 ID で突き合わせる。
 - 返信に成功したことはログに出ない (pixiv の取得を別のアカウントで試し直して成功したときは、その前の失敗だけが出る)。行が無いことは、何も起きなかった証拠にならない。成功の数は `/status` の数で見る。
@@ -56,7 +59,7 @@ docker logs --timestamps <コンテナ>
 
 ```bash
 # Kubernetes
-kubectl exec -n <namespace> <Pod> -- bun -e 'console.log(await (await fetch("http://127.0.0.1:3000/status")).text())'
+kubectl exec -n <namespace> <Pod> -c <コンテナ> -- bun -e 'console.log(await (await fetch("http://127.0.0.1:3000/status")).text())'
 # Docker
 docker exec <コンテナ> bun -e 'console.log(await (await fetch("http://127.0.0.1:3000/status")).text())'
 ```

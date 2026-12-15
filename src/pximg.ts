@@ -71,6 +71,7 @@ export async function fetchImage(path: string, maxBytes: number): Promise<Fetche
   const declared = Number(res.headers.get("Content-Length") ?? Number.NaN);
   if (Number.isFinite(declared) && declared > maxBytes) {
     tally("image.tooLarge");
+    console.warn(`pixiv の画像 ${logPath(path)} を取らない: 上限の ${maxBytes} バイトを超える`);
     await cancelBody(res);
     return null;
   }
@@ -82,6 +83,7 @@ export async function fetchImage(path: string, maxBytes: number): Promise<Fetche
       // ループを抜けると、ReadableStream の非同期の iterator が本文を取り消すので、残りは読まない。
       if (size > maxBytes) {
         tally("image.tooLarge");
+        console.warn(`pixiv の画像 ${logPath(path)} を取らない: 上限の ${maxBytes} バイトを超える`);
         return null;
       }
       chunks.push(chunk);

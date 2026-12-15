@@ -69,13 +69,14 @@ describe("fetchImage", () => {
   });
 
   test("ログには、画像のファイル名のハッシュを伏せた path を出す", async () => {
-    const hashed = IMG_PATH.replace(/\d+_p0/, "900000003-0123456789abcdef0123456789abcdef_p0");
+    const hashed =
+      "img-master/img/2026/12/08/02/13/07/900000003-0123456789abcdef0123456789abcdef_p0_master1200.jpg";
     stub.routes[`https://i.pximg.net/${hashed}`] = () => new Response("", { status: 404 });
     const lines = await warningsOf(async () => {
       await fetchImage(hashed, 1024);
     });
     expect(lines).toEqual([
-      `pixiv の画像 ${hashed.replace("-0123456789abcdef0123456789abcdef", "-<伏せた>")} を取れない: HTTP 404`,
+      "pixiv の画像 img-master/img/2026/12/08/02/13/07/900000003-<伏せた>_p0_master1200.jpg を取れない: HTTP 404",
     ]);
     expect(lines.join("")).not.toContain("0123456789abcdef");
   });
@@ -137,7 +138,10 @@ describe("fetchImage", () => {
         { headers: { "Content-Type": "image/jpeg" } },
       );
     };
-    expect(await fetchImage(IMG_PATH, 1000)).toBeNull();
+    const lines = await warningsOf(async () => {
+      expect(await fetchImage(IMG_PATH, 1000)).toBeNull();
+    });
+    expect(lines).toEqual([`pixiv の画像 ${IMG_PATH} を取らない: 上限の 1000 バイトを超える`]);
     expect(pulls).toBe(2);
     expect(cancelled).toBe(true);
     const whole = await fetchImage(IMG_PATH, 3000);
@@ -177,7 +181,10 @@ describe("fetchImage", () => {
         ),
         { headers: { "Content-Type": "image/png", "Content-Length": "5000" } },
       );
-    expect(await fetchImage(IMG_PATH, 1000)).toBeNull();
+    const lines = await warningsOf(async () => {
+      expect(await fetchImage(IMG_PATH, 1000)).toBeNull();
+    });
+    expect(lines).toEqual([`pixiv の画像 ${IMG_PATH} を取らない: 上限の 1000 バイトを超える`]);
     expect(pulls).toBe(0);
     expect(cancelled).toBe(true);
   });
