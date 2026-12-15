@@ -222,32 +222,6 @@ describe("buildReply", () => {
     expect(await reply?.continuations[1]?.()).toBeNull();
   });
 
-  test("続きを送る前に作品を読み直し、取れなくなったか年齢区分が変わったら、以後の続きも出さない", async () => {
-    // 25 ページの作品にして、続きを 2 通にする。
-    const first = manyPages[0];
-    if (first === undefined) throw new Error("fixture");
-    const pages = Array.from({ length: 25 }, (_, n) => ({
-      ...first,
-      urls: { ...first.urls, regular: first.urls.regular?.replace("_p0_", `_p${n}_`) ?? null },
-    }));
-    const base = { illust: { ...many, pageCount: 25 }, pages };
-    for (const later of [null, { ...base, illust: { ...base.illust, xRestrict: 1 } }]) {
-      let current: Artwork | null = base;
-      const loader: ArtworkLoader = { load: async () => current };
-      const { fetcher, requests } = imagesOf();
-      // eslint-disable-next-line no-await-in-loop
-      const reply = await buildReply({ id: "900000002", page: null }, loader, plain, fetcher);
-      expect(reply?.continuations).toHaveLength(2);
-      current = later;
-      // eslint-disable-next-line no-await-in-loop
-      expect(await reply?.continuations[0]?.()).toBeNull();
-      current = base;
-      // eslint-disable-next-line no-await-in-loop
-      expect(await reply?.continuations[1]?.()).toBeNull();
-      expect(requests).toHaveLength(10);
-    }
-  });
-
   test("ページの数で区切らず、201 ページ目以降も続きに載せる", async () => {
     const first = manyPages[0];
     if (first === undefined) throw new Error("fixture");
@@ -286,24 +260,57 @@ describe("buildReply", () => {
     );
   });
 
-  test("続きの画像は、読み直した作品情報のページの一覧から選ぶ", async () => {
-    let current: Artwork | null = { illust: many, pages: manyPages };
-    const loader: ArtworkLoader = { load: async () => current };
-    const { fetcher, requests } = imagesOf();
+  test("続きは 1 通目と同じ作品情報から選び、作品を読み直さない", async () => {
+    let loads = 0;
+    const loader: ArtworkLoader = {
+      load: async () => {
+        loads += 1;
+        return { illust: many, pages: manyPages };
+      },
+    };
+    const { fetcher } = imagesOf();
     const reply = await buildReply({ id: "900000002", page: null }, loader, plain, fetcher);
-    requests.length = 0;
-    const moved = manyPages.map((p) => ({
-      ...p,
-      urls: { ...p.urls, regular: p.urls.regular?.replace("/2026/12/07/", "/2026/12/09/") ?? null },
-    }));
-    current = { illust: many, pages: moved };
     const next = await reply?.continuations[0]?.();
-    expect(requests.map((r) => r.path)).toEqual(
-      [10, 11, 12, 13].map(
-        (n) => `img-master/img/2026/12/09/16/44/43/900000002_p${n}_master1200.jpg`,
-      ),
-    );
+    expect(loads).toBe(1);
     expect(next?.complete).toBe(true);
+  });
+
+  test("1 通目の画像が一部しか取れないか、URL の欠けたページがあれば、出し切れなかったとする", async () => {
+    const { fetcher } = imagesOf(3, [
+      "img-master/img/2026/12/07/16/44/43/900000002_p0_master1200.jpg",
+    ]);
+    const partial = await buildReply(
+      { id: "900000002", page: null },
+      loaderOf({ illust: many, pages: manyPages }),
+      plain,
+      fetcher,
+    );
+    expect(partial?.files).toHaveLength(9);
+    expect(partial?.complete).toBe(false);
+    const holes = manyPages.map((p, i) => (i === 12 ? { ...p, urls: { regular: null } } : p));
+    const ok = imagesOf();
+    const gapped = await buildReply(
+      { id: "900000002", page: null },
+      loaderOf({ illust: many, pages: holes }),
+      plain,
+      ok.fetcher,
+    );
+    expect(gapped?.files).toHaveLength(10);
+    expect(gapped?.complete).toBe(false);
+    const whole = await buildReply(
+      { id: "900000002", page: null },
+      loaderOf({ illust: many, pages: manyPages }),
+      plain,
+      ok.fetcher,
+    );
+    expect(whole?.complete).toBe(true);
+    const withheld = await buildReply(
+      { id: "900000002", page: null },
+      loaderOf({ illust: { ...many, xRestrict: 1 }, pages: manyPages }),
+      plain,
+      ok.fetcher,
+    );
+    expect(withheld?.complete).toBe(true);
   });
 
   test("画像を出さない返信には、続きを付けない", async () => {

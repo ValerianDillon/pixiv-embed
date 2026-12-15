@@ -327,15 +327,16 @@ export function createClient(deps: BotDeps): Client {
       omitted: links.omitted,
       incomplete: 0,
     };
-    // 続きを送る前に、送信と添付の権限を discord.js の cache から求め直す。送れなくなったチャンネルに送信を試みないため。
-    // 続きは必ず画像を添付するので、添付の権限も要る。
-    const stillCanReply = (): boolean => {
+    // 送るたびに、送信 (画像を載せるなら添付も) の権限を discord.js の cache から求め直す。
+    // 作品を順に処理し、ページの多い作品は続きを送るのに時間がかかるので、処理の始めの権限は古くなりうる。
+    // 送れなくなったチャンネルに送信を試みないため。
+    const canSendNow = (withFiles: boolean): boolean => {
       const me = client.user;
       const live = me === null ? null : message.channel.permissionsFor(me);
       return (
         live !== null &&
         canReply(message.channel, live) &&
-        live.has(PermissionFlagsBits.AttachFiles)
+        (!withFiles || live.has(PermissionFlagsBits.AttachFiles))
       );
     };
     for (const ref of links.artworks) {
@@ -352,6 +353,11 @@ export function createClient(deps: BotDeps): Client {
           const reply = await buildReply(ref, deps.loader, ctx, fetchImg);
           if (reply === null) return;
           const { continuations } = reply;
+          if (!canSendNow(reply.files.length > 0)) {
+            console.warn(`作品 ${ref.id} に返信しない: 送信の権限が無くなった`);
+            return;
+          }
+          if (!reply.complete) incomplete = true;
           // 1 通目の画像は、送った後に参照を残さない。続きを送るあいだも持ち続けないため。
           await postReply(
             message,
@@ -361,7 +367,7 @@ export function createClient(deps: BotDeps): Client {
           // 続きは 1 通目と同じ作業の枠の中で順に送る。枠を空けると、続きの画像を抱えた送信が枠の数を超えて積み上がるため。
           // 権限は、画像を取る前 (取っても送れないなら取らない) と、取った後の送る直前の両方で確認する。
           for (const next of continuations) {
-            if (!stillCanReply()) {
+            if (!canSendNow(true)) {
               incomplete = true;
               break;
             }
@@ -372,7 +378,7 @@ export function createClient(deps: BotDeps): Client {
               continue;
             }
             if (!part.complete) incomplete = true;
-            if (!stillCanReply()) {
+            if (!canSendNow(true)) {
               incomplete = true;
               break;
             }
