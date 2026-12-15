@@ -171,9 +171,10 @@ describe("取得の失敗のログ", () => {
         status: 403,
         headers: {
           "Content-Type": `text/html<script>${"a".repeat(80)}`,
-          "cf-mitigated": "challenge; x=1",
-          // Cookie の PHPSESSID と同じ形の値。
-          "cf-error-type": "12345678_0123456789abcdefABCDEF0123456789",
+          // 英小文字だけの値も、決まった値でなければ出さない。
+          "cf-mitigated": "abcdefghij",
+          // 数字だけの値も、Cloudflare のエラーの番号でなければ出さない。
+          "cf-error-type": "12345678",
         },
       });
     const lines = await warnings("900000003");
@@ -181,6 +182,7 @@ describe("取得の失敗のログ", () => {
       "pixiv の illust/900000003 を取れない: 応答が JSON でない (HTTP 403、Content-Type: その他、cf-mitigated: その他、cf-error-type: その他)",
     ]);
     expect(lines.join("")).not.toContain("12345678");
+    expect(lines.join("")).not.toContain("abcdefghij");
   });
 });
 

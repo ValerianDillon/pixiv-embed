@@ -71,8 +71,9 @@ docker exec <コンテナ> bun -e 'console.log(await (await fetch("http://127.0.
 
 デプロイ先が動かすのは Release のタグのイメージで、`HEAD` とは限らない。
 コードを引くときは、動作中のバージョンのタグのものを使う。
-引く前に `git fetch --tags` の後で `git diff <タグ> HEAD -- <ファイル>` を実行し (`<タグ>` は `/status` の `version` の値で、`v` から始まる)、空なら `HEAD` の行をそのまま引ける。差があればタグの行を引く。
-`/status` を読めないとき (`/status` を持たない古い Release を含む) と `version` が `null` のとき (Release でなく手動で公開したイメージ) は、`/status` からはタグを決められない。`.ops/README.md` の手順で動いているイメージの digest からタグを決められればそれを使って、その根拠を報告に書く。決められなければ、引いたコードが動いているものと同じかは確認していないと報告に書く。
+引く前に `git fetch --tags` の後で `git diff <タグ> HEAD -- <ファイル>` を実行し、空なら `HEAD` の行をそのまま引ける。差があればタグの行を引く。
+`<タグ>` は、`.ops/README.md` の手順で動いているイメージの digest から決めたタグを使う (`version` は起動するときに上書きできるため)。その手順が無いときは `/status` の `version` の値 (`v` から始まる) を使い、digest で確認していないと報告に書く。
+digest の手順が無く、`/status` を読めないとき (`/status` を持たない古い Release を含む) と `version` が `null` のとき (Release でなく手動で公開したイメージ) は、タグを決められない。引いたコードが動いているものと同じかは確認していないと報告に書く。
 
 再現のために pixiv を呼ぶのは確認に要る数回にとどめ、同じ作品を繰り返し取らない (AGENTS.md の「pixiv への取得」)。
 Discord への投稿を伴う再現は、ユーザーが同意してから行う。

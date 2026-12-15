@@ -133,19 +133,20 @@ export function parsePages(body: unknown): PageBody[] | null {
   return pages;
 }
 
-// 応答のヘッダは、決まった形の値だけをログに出し、ほかは「その他」とする。上流の任意の文字列 (Cookie と同じ形の値を
-// 含みうる) をログに出さないため。Content-Type は charset などの引数を除いた種類だけ、cf-error-type は数字だけを出す。
-const HEADER_SHAPES: Record<string, RegExp> = {
-  "Content-Type": /^[a-z]+\/[a-z0-9.+-]{1,40}$/,
-  "cf-mitigated": /^[a-z]{1,20}$/,
-  "cf-error-type": /^\d{1,6}$/,
+// 応答のヘッダは、取得の失敗を見分けるのに要る決まった値だけをログに出し、ほかは「その他」とする。形で許すと、上流の
+// 任意の文字列 (Cookie の値を含みうる) が形に合ったときに出てしまうため。Content-Type は charset などの引数を除いて比べる。
+// cf-error-type は Cloudflare のエラーの番号 (1000 番台) だけを出す。
+const HEADER_VALUES: Record<string, (value: string) => boolean> = {
+  "Content-Type": (v) => ["application/json", "text/html", "text/plain"].includes(v),
+  "cf-mitigated": (v) => v === "challenge",
+  "cf-error-type": (v) => /^1\d{3}$/.test(v),
 };
 
 function headerForLog(res: Response, name: string): string {
   const value = res.headers.get(name);
   if (value === null) return "なし";
   const head = (name === "Content-Type" ? value.split(";")[0] : value)?.trim().toLowerCase() ?? "";
-  return HEADER_SHAPES[name]?.test(head) === true ? head : "その他";
+  return HEADER_VALUES[name]?.(head) === true ? head : "その他";
 }
 
 export interface Session {
@@ -207,6 +208,8 @@ async function fetchAjaxOnce<T>(
     console.warn(`pixiv の ${path} を取れない${who}: 接続できない (${name})`);
     return { ok: false, message: "pixiv に接続できない" };
   }
+  // 本文の形によらず、200 でない応答を HTTP の状態ごとに数える (失敗の理由ごとの数とは別)。
+  if (res.status !== 200) tally(`pixiv.http${res.status}`);
   // cf-mitigated と cf-error-type は、Cloudflare が自分で応答を作ったときに付ける。pixiv が返した応答には無い。
   const detail = `HTTP ${res.status}、Content-Type: ${headerForLog(res, "Content-Type")}、cf-mitigated: ${headerForLog(res, "cf-mitigated")}、cf-error-type: ${headerForLog(res, "cf-error-type")}`;
   let text: string;
@@ -235,7 +238,7 @@ async function fetchAjaxOnce<T>(
     const code = isNumber(json.error_code) ? `、error_code: ${json.error_code}` : "";
     // pixiv 自身の応答は error を真偽値で持つ。持たなければ、pixiv の前段など別のところが作った応答である。
     const shape = typeof json.error === "boolean" ? "pixiv の形" : "pixiv の形でない";
-    tally(`pixiv.failed.http${res.status}`);
+    tally("pixiv.failed.error");
     console.warn(`pixiv の ${path} を取れない${who}: エラーの応答 (${detail}、${shape}${code})`);
     // 結果の message は上流が返した文字列 (Cookie を含みうる) を入れず、状態だけを書く。
     return { ok: false, message: `HTTP ${res.status}` };
