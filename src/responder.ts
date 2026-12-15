@@ -155,7 +155,7 @@ interface PackedBatch {
   missing: number;
 }
 
-// paths の画像を順に取り、1 通に 10 枚までと 1 通の合計の上限までを詰める。合計の上限に入らなかった画像は、
+// paths の画像を順に、1 通に 10 枚までと 1 通の合計の上限までを詰める。合計の上限に入らなかった画像は、
 // 捨てずに次の返信の最初に回す。1 枚の上限を超える画像と取れなかった画像は省き、missing に数える。
 // 順に取る。並べて取ると、1 通に入らない画像まで先に取ってメモリに抱えるため。
 function imagePacker(
@@ -176,7 +176,9 @@ function imagePacker(
         total = carried.image.data.byteLength;
         carried = null;
       }
-      while (batch.files.length < MAX_IMAGES && cursor < paths.length) {
+      // 1 通に取りに行く画像を 10 枚までにする。取れなかった画像の代わりに先のページを取りに行くと、取れない画像が
+      // 続く作品では、取れた画像の返信が残りのページをすべて試すまで送られないため。
+      while (batch.attempted.length < MAX_IMAGES && cursor < paths.length) {
         const path = paths[cursor] as string;
         cursor += 1;
         // eslint-disable-next-line no-await-in-loop

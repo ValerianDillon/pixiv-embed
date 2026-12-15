@@ -324,10 +324,12 @@ export function createClient(deps: BotDeps): Client {
   const fetchImg = deps.fetchImage ?? cachingFetcher(fetchImage, MAX_IMAGE_BYTES);
 
   // メッセージの作品に返信する。requesterId は、回数を数え、返信の削除のボタンを押せる人である。
+  // perms は処理の始めの bot の権限で、メニューでは Discord が interaction に付けた権限である。
   async function answer(
     message: Message<true>,
     links: ExtractedLinks,
     requesterId: string,
+    perms: Readonly<PermissionsBitField>,
   ): Promise<AnswerOutcome> {
     const outcome: AnswerOutcome = {
       found: links.artworks.length,
@@ -345,13 +347,14 @@ export function createClient(deps: BotDeps): Client {
       const channel = message.channel as GuildTextBasedChannel | null;
       return me === null || channel === null ? null : channel.permissionsFor(me);
     };
+    // 添付は、処理の始めの権限と今の権限の両方にあるときだけ使う。メニューでは、Discord が interaction で伝えた
+    // 権限のほうが cache より新しいことがある。処理のあいだに与えられた添付の権限は、次に応えるときから使う。
+    const canAttachNow = (): boolean =>
+      perms.has(PermissionFlagsBits.AttachFiles) &&
+      livePerms()?.has(PermissionFlagsBits.AttachFiles) === true;
     const canSendNow = (withFiles: boolean): boolean => {
       const live = livePerms();
-      return (
-        live !== null &&
-        canReply(message.channel, live) &&
-        (!withFiles || live.has(PermissionFlagsBits.AttachFiles))
-      );
+      return live !== null && canReply(message.channel, live) && (!withFiles || canAttachNow());
     };
     for (const ref of links.artworks) {
       if (!rate.take(requesterId)) {
@@ -364,10 +367,10 @@ export function createClient(deps: BotDeps): Client {
         // 作品の順に返信が並ぶよう、1 つのメッセージの作品は順に処理する。
         // eslint-disable-next-line no-await-in-loop
         const accepted = await queue.run(async () => {
-          // 添付の権限も作品ごとに今の値を読む。前の作品の続きを送るあいだに変わりうるため。
+          // 添付の権限も作品ごとに読み直す。前の作品の続きを送るあいだに外されうるため。
           const ctx = {
             ageRestricted: () => fetchAgeRestricted(client.rest, message.channelId),
-            canAttach: livePerms()?.has(PermissionFlagsBits.AttachFiles) === true,
+            canAttach: canAttachNow(),
             posterId: requesterId,
           };
           const reply = await buildReply(ref, deps.loader, ctx, fetchImg);
@@ -454,7 +457,7 @@ export function createClient(deps: BotDeps): Client {
     if (me === null) return;
     const perms = message.channel.permissionsFor(me);
     if (perms === null || !canReply(message.channel, perms)) return;
-    await answer(message, links, message.author.id);
+    await answer(message, links, message.author.id, perms);
   }
 
   // メニューのコマンド。自動の返信と違い、bot と webhook のメッセージにも応える。使った人が選んだメッセージだからである。
@@ -483,7 +486,9 @@ export function createClient(deps: BotDeps): Client {
     } else if (links.artworks.length === 0) {
       text = "このメッセージには、応えられる pixiv の作品の URL が無い。";
     } else {
-      text = describeOutcome(await answer(message, links, interaction.user.id));
+      text = describeOutcome(
+        await answer(message, links, interaction.user.id, interaction.appPermissions),
+      );
     }
     // コマンドには 3 秒以内に応答が要るので「考え中」は返したが、知らせることが無ければ、それを消して何も残さない。
     if (text === null) await interaction.deleteReply();

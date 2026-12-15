@@ -198,6 +198,8 @@ describe("buildReply", () => {
     expect(reply?.files).toHaveLength(10);
     expect(JSON.stringify(reply?.components)).toContain("全 14 枚 (続きは別の返信で表示)");
     expect(reply?.hasMoreContinuations()).toBe(true);
+    // 続きを求めずに待っても、続きの画像を取りに行かない。
+    await new Promise((resolve) => setTimeout(resolve, 10));
     expect(requests).toHaveLength(10);
     const next = await nextPart(reply);
     expect(next?.complete).toBe(true);
@@ -230,6 +232,30 @@ describe("buildReply", () => {
     restricted = true;
     expect(reply?.hasMoreContinuations()).toBe(false);
     expect((await reply?.nextContinuation())?.done).toBe(true);
+  });
+
+  test("画像が取れない作品でも、1 通に取りに行くのは 10 枚までで、取れた画像の返信を先に送れる", async () => {
+    const first = manyPages[0];
+    if (first === undefined) throw new Error("fixture");
+    const pages = Array.from({ length: 200 }, (_, n) => ({
+      ...first,
+      urls: { ...first.urls, regular: first.urls.regular?.replace("_p0_", `_p${n}_`) ?? null },
+    }));
+    const fail = pages
+      .slice(3)
+      .map((p) => p.urls.regular?.replace(/^https:\/\/i\.pximg\.net\//, "") ?? "");
+    const { fetcher, requests } = imagesOf(3, fail);
+    const reply = await buildReply(
+      { id: "900000002", page: null },
+      loaderOf({ illust: { ...many, pageCount: 200 }, pages }),
+      plain,
+      fetcher,
+    );
+    expect(names(reply?.files)).toEqual([0, 1, 2].map((n) => `900000002_p${n}_master1200.jpg`));
+    expect(requests).toHaveLength(10);
+    expect(reply?.complete).toBe(false);
+    expect(await nextPart(reply)).toBeNull();
+    expect(requests).toHaveLength(20);
   });
 
   test("ページの数で区切らず、201 ページ目以降も続きに載せる", async () => {
@@ -297,8 +323,10 @@ describe("buildReply", () => {
       plain,
       fetcher,
     );
-    // 取れなかった 1 枚目の代わりに 11 枚目までを詰める。
-    expect(partial?.files).toHaveLength(10);
+    // 取れなかった 1 枚目の代わりに 11 枚目を取りに行かない。
+    expect(names(partial?.files)).toEqual(
+      [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `900000002_p${n}_master1200.jpg`),
+    );
     expect(partial?.complete).toBe(false);
     const holes = manyPages.map((p, i) => (i === 12 ? { ...p, urls: { regular: null } } : p));
     const ok = imagesOf();
