@@ -191,10 +191,11 @@ describe("buildReply", () => {
     expect(reply?.continuations).toHaveLength(1);
     expect(requests).toHaveLength(10);
     const next = await reply?.continuations[0]?.();
-    expect(names(next?.files)).toEqual(
+    expect(next?.complete).toBe(true);
+    expect(names(next?.payload.files)).toEqual(
       [10, 11, 12, 13].map((n) => `900000002_p${n}_master1200.jpg`),
     );
-    expect(JSON.stringify(next?.components)).toContain("の続き");
+    expect(JSON.stringify(next?.payload.components)).toContain("の続き");
   });
 
   test("年齢制限のある作品の続きは、送る前にチャンネルの年齢制限が外されていれば出さず、以後も出さない", async () => {
@@ -245,6 +246,64 @@ describe("buildReply", () => {
       expect(await reply?.continuations[1]?.()).toBeNull();
       expect(requests).toHaveLength(10);
     }
+  });
+
+  test("ページの数で区切らず、201 ページ目以降も続きに載せる", async () => {
+    const first = manyPages[0];
+    if (first === undefined) throw new Error("fixture");
+    const pages = Array.from({ length: 205 }, (_, n) => ({
+      ...first,
+      urls: { ...first.urls, regular: first.urls.regular?.replace("_p0_", `_p${n}_`) ?? null },
+    }));
+    const { fetcher } = imagesOf();
+    const reply = await buildReply(
+      { id: "900000002", page: null },
+      loaderOf({ illust: { ...many, pageCount: 205 }, pages }),
+      plain,
+      fetcher,
+    );
+    expect(reply?.continuations).toHaveLength(20);
+    const last = await reply?.continuations[19]?.();
+    expect(names(last?.payload.files)).toEqual(
+      [200, 201, 202, 203, 204].map((n) => `900000002_p${n}_master1200.jpg`),
+    );
+  });
+
+  test("続きの画像が一部しか取れなければ、取れた画像を載せ、出し切れなかったとする", async () => {
+    const { fetcher } = imagesOf(3, [
+      "img-master/img/2026/12/07/16/44/43/900000002_p11_master1200.jpg",
+    ]);
+    const reply = await buildReply(
+      { id: "900000002", page: null },
+      loaderOf({ illust: many, pages: manyPages }),
+      plain,
+      fetcher,
+    );
+    const next = await reply?.continuations[0]?.();
+    expect(next?.complete).toBe(false);
+    expect(names(next?.payload.files)).toEqual(
+      [10, 12, 13].map((n) => `900000002_p${n}_master1200.jpg`),
+    );
+  });
+
+  test("続きの画像は、読み直した作品情報のページの一覧から選ぶ", async () => {
+    let current: Artwork | null = { illust: many, pages: manyPages };
+    const loader: ArtworkLoader = { load: async () => current };
+    const { fetcher, requests } = imagesOf();
+    const reply = await buildReply({ id: "900000002", page: null }, loader, plain, fetcher);
+    requests.length = 0;
+    const moved = manyPages.map((p) => ({
+      ...p,
+      urls: { ...p.urls, regular: p.urls.regular?.replace("/2026/12/07/", "/2026/12/09/") ?? null },
+    }));
+    current = { illust: many, pages: moved };
+    const next = await reply?.continuations[0]?.();
+    expect(requests.map((r) => r.path)).toEqual(
+      [10, 11, 12, 13].map(
+        (n) => `img-master/img/2026/12/09/16/44/43/900000002_p${n}_master1200.jpg`,
+      ),
+    );
+    expect(next?.complete).toBe(true);
   });
 
   test("画像を出さない返信には、続きを付けない", async () => {

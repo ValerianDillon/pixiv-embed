@@ -10,7 +10,6 @@ import {
   buildContinuationComponents,
   buildReplyComponents,
   MAX_IMAGES,
-  MAX_PAGES,
   selectImages,
   showsFullContent,
 } from "./render";
@@ -36,10 +35,16 @@ export interface ReplyPayload {
   files: FetchedImage[];
 }
 
+// 続きの 1 通。complete は、その続きに載せるはずの画像をすべて取れたか。
+export interface ContinuationPart {
+  payload: ReplyPayload;
+  complete: boolean;
+}
+
 export interface Reply extends ReplyPayload {
-  // 11 枚目以降を 10 枚ずつ載せる続きの返信。順に呼び、null が返ったもの (画像を取れなかった、止めた) は送らない。
+  // 11 枚目以降を 10 枚ずつ載せる続きの返信。順に呼び、null が返ったもの (画像を 1 枚も取れなかった、止めた) は送らない。
   // 呼んだときに画像を取るので、メモリに置く画像は 1 通分にとどまる。
-  continuations: (() => Promise<ReplyPayload | null>)[];
+  continuations: (() => Promise<ContinuationPart | null>)[];
 }
 
 // artwork は、その画像を出す返信に使う作品情報である。取得そのものには使わない (src/imageCache.ts)。
@@ -77,7 +82,8 @@ async function compose(
   adult: boolean,
   fetchImg: ImageFetcher,
 ): Promise<Reply> {
-  const selection = selectImages(artwork.illust, artwork.pages, ref.page, MAX_PAGES);
+  // ページの数で区切らない。選ぶページは pixiv の一覧と作品のページ数を超えない (selectImages)。
+  const selection = selectImages(artwork.illust, artwork.pages, ref.page, Number.POSITIVE_INFINITY);
   let imagesWithheld: ReplyInput["imagesWithheld"] = null;
   if (!showsFullContent(artwork.illust, adult)) imagesWithheld = "age";
   else if (!ctx.canAttach) imagesWithheld = "permission";
@@ -98,16 +104,23 @@ async function compose(
   };
   const rest = imagesWithheld === null ? batches.slice(1) : [];
   // 続きは送るまでに時間がかかりうるので、続きごとに作品情報を読み直し (保存にあれば pixiv を呼ばない)、年齢区分が
-  // 変わったか作品を取れなくなったら止める。年齢制限のある作品は、チャンネルの年齢制限も読み直し、外されていたら止める。
-  // 一度止めたら、以後の続きも出さない。
+  // 変わったか作品を取れなくなったら止める。載せる画像も、読み直した作品情報から選び直す。
+  // 年齢制限のある作品は、チャンネルの年齢制限も読み直し、外されていたら止める。一度止めたら、以後の続きも出さない。
   let stopped = false;
-  const continuations = rest.map((paths) => async (): Promise<ReplyPayload | null> => {
+  const continuations = rest.map((_, index) => async (): Promise<ContinuationPart | null> => {
     if (stopped) return null;
     const current = await loader.load(ref.id);
     if (current === null || current.illust.xRestrict !== artwork.illust.xRestrict) {
       stopped = true;
       return null;
     }
+    const start = (index + 1) * MAX_IMAGES;
+    const paths = selectImages(
+      current.illust,
+      current.pages,
+      ref.page,
+      Number.POSITIVE_INFINITY,
+    ).paths.slice(start, start + MAX_IMAGES);
     const batch = await fetchBatch(paths, current, fetchImg);
     if (!showsFullContent(current.illust, false) && !(await ctx.ageRestricted())) {
       stopped = true;
@@ -115,12 +128,15 @@ async function compose(
     }
     if (batch.length === 0) return null;
     return {
-      components: buildContinuationComponents(
-        current.illust,
-        batch.map((f) => f.name),
-        ctx.posterId,
-      ),
-      files: batch,
+      payload: {
+        components: buildContinuationComponents(
+          current.illust,
+          batch.map((f) => f.name),
+          ctx.posterId,
+        ),
+        files: batch,
+      },
+      complete: batch.length === paths.length,
     };
   });
   return { components: buildReplyComponents(input, adult), files, continuations };

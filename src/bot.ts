@@ -359,19 +359,25 @@ export function createClient(deps: BotDeps): Client {
           );
           sent = true;
           // 続きは 1 通目と同じ作業の枠の中で順に送る。枠を空けると、続きの画像を抱えた送信が枠の数を超えて積み上がるため。
+          // 権限は、画像を取る前 (取っても送れないなら取らない) と、取った後の送る直前の両方で確認する。
           for (const next of continuations) {
             if (!stillCanReply()) {
               incomplete = true;
               break;
             }
             // eslint-disable-next-line no-await-in-loop
-            const payload = await next();
-            if (payload === null) {
+            const part = await next();
+            if (part === null) {
               incomplete = true;
               continue;
             }
+            if (!part.complete) incomplete = true;
+            if (!stillCanReply()) {
+              incomplete = true;
+              break;
+            }
             // eslint-disable-next-line no-await-in-loop
-            await postReply(message, replyOptions(payload));
+            await postReply(message, replyOptions(part.payload));
           }
         });
         if (!accepted) console.warn(`作品 ${ref.id} に応えない: 待ち行列があふれた`);
