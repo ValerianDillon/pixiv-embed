@@ -220,7 +220,8 @@ interface GroupQuery {
 export interface FoundGroup {
   // 見つけた返信の ID (古い順)。
   ids: string[];
-  // 押された返信まで読めたか。読む回数の上限で止まったときは false。
+  // 押された返信まで読めたか。押された返信が読んだ中に無かったとき (読む回数の上限で止まった、履歴を読む権限が無く
+  // Discord が空の一覧を返した) は false。
   complete: boolean;
 }
 
@@ -237,13 +238,13 @@ export async function collectGroup(rest: Pick<REST, "get">, q: GroupQuery): Prom
     })) as APIMessage[];
     const sorted = batch.toSorted((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
     for (const m of sorted) {
-      if (BigInt(m.id) > last) return { ids, complete: true };
+      if (BigInt(m.id) > last) return { ids, complete: false };
       if (m.author.id === q.botId && m.message_reference?.message_id === q.originalId)
         ids.push(m.id);
+      if (m.id === q.lastId) return { ids, complete: true };
     }
     const newest = sorted.at(-1);
-    if (newest === undefined || batch.length < 100) return { ids, complete: true };
-    if (BigInt(newest.id) >= last) return { ids, complete: true };
+    if (newest === undefined || batch.length < 100) return { ids, complete: false };
     after = newest.id;
   }
   return { ids, complete: false };
@@ -313,7 +314,7 @@ async function handleDelete(interaction: ButtonInteraction): Promise<void> {
     await interaction.followUp({
       content: found
         ? "この返信を削除できなかった。ロックしたスレッドでは、メッセージの管理とスレッドの管理の権限を持つ人が、Discord の画面から削除できる。"
-        : "この作品のほかの返信をすべては見つけられなかったので、見つけた分だけを消し、この返信は残した。もう一度押すと、残りを探す。",
+        : "この作品のほかの返信をすべては見つけられなかったので、見つけた分だけを消し、この返信は残した。bot にメッセージ履歴を読む権限があれば、もう一度押すと残りを探す。",
       flags: MessageFlags.Ephemeral,
     });
   }

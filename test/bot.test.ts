@@ -501,4 +501,16 @@ describe("collectGroup", () => {
     // 5 回目で押された返信に届けば、読み切れたとする。
     expect((await collectGroup(rest, { ...query, lastId: "2500" })).complete).toBe(true);
   });
+
+  test("押された返信が読んだ中に無ければ、読み切れなかったとする", async () => {
+    // 履歴を読む権限が無いと、Discord は空の一覧を返す。
+    const empty = restWith({});
+    expect(await collectGroup(empty.rest, { ...query, lastId: "2008" })).toEqual({
+      ids: [],
+      complete: false,
+    });
+    // 押された返信が消えていて、その先のメッセージに飛んだとき。
+    const skipped = restWith({ "2000": [reply("2009"), reply("2003")] });
+    expect((await collectGroup(skipped.rest, { ...query, lastId: "2008" })).complete).toBe(false);
+  });
 });
