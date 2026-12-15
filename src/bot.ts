@@ -216,8 +216,9 @@ export interface AnswerOutcome {
 }
 
 // コマンドを使った人にだけ見える、結果の通知。
-export function describeOutcome(outcome: AnswerOutcome): string {
-  if (outcome.answered === outcome.found) return `${outcome.answered} 件の作品に返信した。`;
+// すべての作品に返信したときは null を返し、何も知らせない。返信そのものが結果を示すため。
+export function describeOutcome(outcome: AnswerOutcome): string | null {
+  if (outcome.answered === outcome.found) return null;
   const lines = [`${outcome.found} 件の作品のうち、${outcome.answered} 件に返信した。`];
   if (outcome.limited > 0)
     lines.push(
@@ -366,7 +367,7 @@ export function createClient(deps: BotDeps): Client {
   }
 
   // メニューのコマンド。自動の返信と違い、bot と webhook のメッセージにも応える。使った人が選んだメッセージだからである。
-  // 結果は使った人にだけ見える応答で知らせ、作品への返信は自動の返信と同じく、元のメッセージへの返信として送る。
+  // 返信できなかった理由は使った人にだけ見える応答で伝え、作品への返信は自動の返信と同じく、元のメッセージへの返信として送る。
   async function handleEmbedCommand(
     interaction: MessageContextMenuCommandInteraction,
   ): Promise<void> {
@@ -374,7 +375,7 @@ export function createClient(deps: BotDeps): Client {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const message = interaction.targetMessage;
     const links = extractLinks(message.content);
-    let text: string;
+    let text: string | null;
     // チャンネルを先に見る。チャンネルが discord.js の cache に無いと、その種類 (スレッドか、ロックされているか) を
     // 確認できず、送れるかを決められないので、URL の有無より先に送れないと伝える。
     if (
@@ -395,7 +396,9 @@ export function createClient(deps: BotDeps): Client {
         await answer(message, links, interaction.user.id, interaction.appPermissions),
       );
     }
-    await interaction.editReply({ content: text, allowedMentions: NO_MENTIONS });
+    // コマンドには 3 秒以内に応答が要るので「考え中」は返したが、知らせることが無ければ、それを消して何も残さない。
+    if (text === null) await interaction.deleteReply();
+    else await interaction.editReply({ content: text, allowedMentions: NO_MENTIONS });
   }
 
   client.on(Events.MessageCreate, (message) => {

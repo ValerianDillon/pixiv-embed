@@ -397,8 +397,8 @@ describe("メニューのコマンド", () => {
 });
 
 describe("describeOutcome", () => {
-  test("すべての作品に返信したら、その数だけを伝える", () => {
-    expect(describeOutcome({ found: 2, answered: 2, limited: 0 })).toBe("2 件の作品に返信した。");
+  test("すべての作品に返信したら、何も知らせない", () => {
+    expect(describeOutcome({ found: 2, answered: 2, limited: 0 })).toBeNull();
   });
 
   test("返信しなかった作品があれば、回数の制限とそれ以外の理由を分けて伝える", () => {
