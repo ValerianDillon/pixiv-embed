@@ -38,7 +38,7 @@ import { DELETE_BUTTON_PREFIX } from "./render";
 import type { ImageFetcher, ReplyPayload } from "./responder";
 import { buildReply, MAX_IMAGE_BYTES } from "./responder";
 import type { ExtractedLinks } from "./urls";
-import { extractLinks } from "./urls";
+import { extractLinks, MAX_ARTWORKS_PER_MESSAGE } from "./urls";
 
 // 制限の数は、持ち主のサーバでの利用 (数人が時々貼る) に余裕を持たせた値である。
 // 同時に動かす作品の処理の数と、待たせる数。
@@ -213,13 +213,20 @@ export interface AnswerOutcome {
   answered: number;
   // 1 人が 1 分に応えさせられる数を超えて、応えなかった作品の数。
   limited: number;
+  // 1 つのメッセージで応える数を超えて、found に入れなかった作品の数。
+  omitted: number;
 }
 
 // コマンドを使った人にだけ見える、結果の通知。
-// すべての作品に返信したときは null を返し、何も知らせない。返信そのものが結果を示すため。
+// メッセージのすべての作品に返信したときは null を返し、何も伝えない。返信そのものが結果を示すため。
 export function describeOutcome(outcome: AnswerOutcome): string | null {
-  if (outcome.answered === outcome.found) return null;
-  const lines = [`${outcome.found} 件の作品のうち、${outcome.answered} 件に返信した。`];
+  if (outcome.answered === outcome.found && outcome.omitted === 0) return null;
+  const total = outcome.found + outcome.omitted;
+  const lines = [`${total} 件の作品のうち、${outcome.answered} 件に返信した。`];
+  if (outcome.omitted > 0)
+    lines.push(
+      `1 つのメッセージで応えるのは最初の ${MAX_ARTWORKS_PER_MESSAGE} 作品までなので、${outcome.omitted} 件を省いた。`,
+    );
   if (outcome.limited > 0)
     lines.push(
       `1 人が 1 分に出せる作品は ${USER_LIMIT} 件までなので、${outcome.limited} 件を省いた。`,
@@ -308,7 +315,12 @@ export function createClient(deps: BotDeps): Client {
       canAttach: perms.has(PermissionFlagsBits.AttachFiles),
       posterId: requesterId,
     };
-    const outcome: AnswerOutcome = { found: links.artworks.length, answered: 0, limited: 0 };
+    const outcome: AnswerOutcome = {
+      found: links.artworks.length,
+      answered: 0,
+      limited: 0,
+      omitted: links.omitted,
+    };
     for (const ref of links.artworks) {
       if (!rate.take(requesterId)) {
         outcome.limited += 1;

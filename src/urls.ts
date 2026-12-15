@@ -15,6 +15,8 @@ export interface ExtractedLinks {
   artworks: ArtworkRef[];
   // 本文の URL のうち、応える作品のものでないものがあるか。元のメッセージの埋め込みを消してよいかの判断に使う。
   hasOtherLinks: boolean;
+  // 1 つのメッセージで応える数を超えて省いた作品の数 (同じ作品は 1 つと数える)。
+  omitted: number;
 }
 
 // URL に使える ASCII の文字の並び。pixiv の作品 URL は ASCII だけなので、続く全角の句読点や、
@@ -78,6 +80,7 @@ const BARE_INVITE = /(?:discord\.gg|discord(?:app)?\.com\/invite)\//i;
 export function extractLinks(content: string): ExtractedLinks {
   const hidden = hiddenRanges(content);
   const artworks: ArtworkRef[] = [];
+  const omitted = new Set<string>();
   // URL_PATTERN が拾わない URL にも Discord は埋め込みを付けうるので、ほかのリンクとして数える。
   const matched = new Set([...content.matchAll(URL_PATTERN)].map((m) => m.index));
   let hasOtherLinks =
@@ -103,9 +106,10 @@ export function extractLinks(content: string): ExtractedLinks {
     }
     if (artworks.length >= MAX_ARTWORKS_PER_MESSAGE) {
       hasOtherLinks = true;
+      omitted.add(ref.id);
       continue;
     }
     artworks.push(ref);
   }
-  return { artworks, hasOtherLinks };
+  return { artworks, hasOtherLinks, omitted: omitted.size };
 }
