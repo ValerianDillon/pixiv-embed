@@ -6,8 +6,10 @@ import { UPSTREAM_HEADERS } from "./pixiv";
 
 export const PXIMG_ORIGIN = "https://i.pximg.net";
 
+// ログインしたユーザーだけに公開された作品の画像は、ファイル名の作品 ID の後ろに「-」と 32 桁の 16 進が付く
+// (2026-12-16 に 1 作品で確認した。ログインせずに 200 で取れた)。
 const ALLOWED_PATH =
-  /^img-master\/img\/\d{4}\/\d{2}\/\d{2}\/\d{2}\/\d{2}\/\d{2}\/[1-9]\d{0,11}(?:_p\d{1,4})?_master1200\.(?:jpg|png)$/;
+  /^img-master\/img\/\d{4}\/\d{2}\/\d{2}\/\d{2}\/\d{2}\/\d{2}\/[1-9]\d{0,11}(?:-[0-9a-f]{32})?(?:_p\d{1,4})?_master1200\.(?:jpg|png)$/;
 
 // 添付してよい画像の形式。master1200 は jpg か png である。
 const ALLOWED_IMAGE_TYPES: ReadonlySet<string> = new Set(["image/jpeg", "image/png"]);
@@ -27,7 +29,7 @@ export function toPximgPath(url: string | null, illustId: string): string | null
   const path = url.slice(PXIMG_ORIGIN.length + 1);
   if (!isAllowedPximgPath(path)) return null;
   const fileName = path.slice(path.lastIndexOf("/") + 1);
-  return fileName.slice(0, fileName.indexOf("_")) === illustId ? path : null;
+  return /^\d+/.exec(fileName)?.[0] === illustId ? path : null;
 }
 
 export interface FetchedImage {
