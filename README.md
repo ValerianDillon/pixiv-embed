@@ -96,7 +96,7 @@ docker run -d --name pixiv-embed \
 
 `GET /status` は、バージョン、起動時刻、メモリの使用量と、起動してからの返信や失敗の数を JSON で返す。
 数は種類ごとの合計だけで、作品、メッセージ、利用者、チャンネルの ID を含まない。
-コンテナの中から 127.0.0.1 に要求したときだけ答え、外からの要求には 404 を返す。
+ループバック (127.0.0.1 と ::1) からの要求にだけ答え、ほかの要求元には 404 を返す。ループバックに届くのは、コンテナの中と、ネットワークを共有するもの (Kubernetes の同じ Pod の別のコンテナ、`kubectl port-forward`) である。
 イメージはシェルを持たないので、たとえば `docker exec pixiv-embed bun -e 'console.log(await (await fetch("http://127.0.0.1:3000/status")).text())'` で読む。
 
 ### pixiv のアカウントを使う

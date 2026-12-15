@@ -480,9 +480,12 @@ export function createClient(deps: BotDeps): Client {
     if (links.artworks.length === 0) return;
     const me = client.user;
     if (me === null) return;
+    tally("message.received");
     const perms = message.channel.permissionsFor(me);
-    if (perms === null || !canReply(message.channel, perms)) return;
-    tally("message.answered");
+    if (perms === null || !canReply(message.channel, perms)) {
+      tally("message.cannotReply");
+      return;
+    }
     tally("artwork.omitted", links.omitted);
     await answer(message, links, message.author.id, perms);
   }

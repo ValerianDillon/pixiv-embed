@@ -17,7 +17,7 @@ docker build -t pixiv-embed:local .   # Release で公開するのと同じイ�
 
 - イメージは GitHub Release (`v<major>.<minor>.<patch>` のタグ) を公開すると `.github/workflows/publish-image.yml` が GHCR に push する。既存のタグは上書きしない。
 - デプロイ先の manifest、Secret、デプロイ先に固有の手順 (配置の確認、コンテナへの入り方) はこのリポジトリに置かない。運用者は checkout の直下の `.ops` (git とイメージのビルドの対象外) に置き、入口は `.ops/README.md` である。本番の調査は `.agents/skills/production-investigation` の手順で行い、その skill は `.ops/README.md` を読めたらそれに従う。
-- `/status` (バージョン、起動時刻、メモリ、`src/stats.ts` の `tally` で数えた出来事の数) は、コンテナの中から 127.0.0.1 に要求したときだけ答える。数には作品、メッセージ、利用者、チャンネルの ID を入れない。
+- `/status` (バージョン、起動時刻、メモリ、`src/stats.ts` の `tally` で数えた出来事の数) は、ループバック (コンテナの中と、同じ Pod の別のコンテナや port-forward のようにネットワークを共有するもの) からの要求にだけ答える。数には作品、メッセージ、利用者、チャンネルの ID を入れない。
 - 1 つの token で動かす bot は 1 つのプロセスだけにする。2 つ動かすと、どちらも同じメッセージに返信する (保存と制限がプロセスの中にあるため)。
 
 ## 年齢制限のある作品

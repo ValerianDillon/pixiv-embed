@@ -54,16 +54,20 @@ export async function fetchImage(path: string, maxBytes: number): Promise<Fetche
   } catch (error) {
     const name = error instanceof Error ? error.name : "不明";
     tally("image.failed.connect");
-    console.warn(`pixiv の画像 ${path} を取れない: 接続できない (${name})`);
+    console.warn(`pixiv の画像 ${logPath(path)} を取れない: 接続できない (${name})`);
     return null;
   }
   const contentType = (res.headers.get("Content-Type") ?? "").split(";")[0]?.trim() ?? "";
-  if (res.status !== 200 || !ALLOWED_IMAGE_TYPES.has(contentType) || res.body === null) {
-    tally(`image.failed.http${res.status}`);
-    console.warn(`pixiv の画像 ${path} を取れない: HTTP ${res.status}`);
+  // 応答のヘッダの値はログに出さず、固定の理由で分ける。
+  const fail = async (name: string, reason: string): Promise<null> => {
+    tally(`image.failed.${name}`);
+    console.warn(`pixiv の画像 ${logPath(path)} を取れない: ${reason}`);
     await cancelBody(res);
     return null;
-  }
+  };
+  if (res.status !== 200) return fail(`http${res.status}`, `HTTP ${res.status}`);
+  if (!ALLOWED_IMAGE_TYPES.has(contentType)) return fail("type", "画像の形式でない");
+  if (res.body === null) return fail("noBody", "本文が無い");
   const declared = Number(res.headers.get("Content-Length") ?? Number.NaN);
   if (Number.isFinite(declared) && declared > maxBytes) {
     tally("image.tooLarge");
@@ -84,12 +88,12 @@ export async function fetchImage(path: string, maxBytes: number): Promise<Fetche
     }
   } catch {
     tally("image.failed.read");
-    console.warn(`pixiv の画像 ${path} を取れない: 本文を読めない`);
+    console.warn(`pixiv の画像 ${logPath(path)} を取れない: 本文を読めない`);
     return null;
   }
   if (size === 0) {
     tally("image.failed.empty");
-    console.warn(`pixiv の画像 ${path} を取れない: 本文が空`);
+    console.warn(`pixiv の画像 ${logPath(path)} を取れない: 本文が空`);
     return null;
   }
   const data = new Uint8Array(size);
@@ -108,4 +112,10 @@ async function cancelBody(res: Response): Promise<void> {
   } catch {
     // 本文が既に壊れていても、画像を省くことに変わりはない。
   }
+}
+
+// ログに出す path。ログインしたユーザーだけに公開された作品の画像のファイル名に付く 16 進 32 桁は、それを知れば
+// ログインせずに画像を取れるので、伏せる。作品 ID、日時、ページは残し、どの画像かを分かるようにする。
+export function logPath(path: string): string {
+  return path.replace(/-[0-9a-f]{32}(?=_)/, "-<伏せた>");
 }
