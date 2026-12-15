@@ -12,8 +12,33 @@ import { toPximgPath } from "./pximg";
 export const MAX_IMAGES = 10;
 export const TEXT_MAX_CHARS = 4000;
 // 削除のボタンの custom_id。後ろに返信を出させた人 (URL を貼った人か、メニューのコマンドを使った人) の利用者 ID を付け、
-// 押した人がその人かを確認する。
+// 押した人がその人かを確認する。複数の返信に分けた作品では、最後の返信のボタンにだけ 1 通目の返信の ID も付け、
+// 押されたら 1 通目からそのボタンの返信までの、bot が同じ元のメッセージに返した返信をまとめて消す。
+// 1 つのメッセージには同時に 1 つの処理だけが返信し (src/bot.ts の answering)、作品を順に処理するので、その範囲には
+// その作品の返信だけがある。
 export const DELETE_BUTTON_PREFIX = "pixiv-embed:delete:";
+
+// 複数の返信に分けた作品の、まとめて消す範囲の始まり。
+export interface ReplyGroup {
+  firstId: string;
+}
+
+export interface DeleteTarget {
+  posterId: string;
+  group: ReplyGroup | null;
+}
+
+const SNOWFLAKE = /^\d{1,20}$/;
+
+// custom_id から、押せる人と消す範囲を読む。形が違えば null を返す。
+export function parseDeleteId(customId: string): DeleteTarget | null {
+  if (!customId.startsWith(DELETE_BUTTON_PREFIX)) return null;
+  const [posterId = "", firstId, ...rest] = customId.slice(DELETE_BUTTON_PREFIX.length).split(":");
+  if (!SNOWFLAKE.test(posterId) || rest.length > 0) return null;
+  if (firstId === undefined) return { posterId, group: null };
+  if (!SNOWFLAKE.test(firstId)) return null;
+  return { posterId, group: { firstId } };
+}
 
 const NAMED_ENTITIES: Record<string, string> = {
   amp: "&",
@@ -237,7 +262,11 @@ export function buildReplyComponents(
   return [container, deleteRow(input.posterId)];
 }
 
-function deleteRow(posterId: string): APIMessageTopLevelComponent {
+export function deleteRow(
+  posterId: string,
+  group: ReplyGroup | null = null,
+): APIMessageTopLevelComponent {
+  const suffix = group === null ? "" : `:${group.firstId}`;
   return {
     type: ComponentType.ActionRow,
     components: [
@@ -245,10 +274,41 @@ function deleteRow(posterId: string): APIMessageTopLevelComponent {
         type: ComponentType.Button,
         style: ButtonStyle.Secondary,
         label: "削除",
-        custom_id: `${DELETE_BUTTON_PREFIX}${posterId}`,
+        custom_id: `${DELETE_BUTTON_PREFIX}${posterId}${suffix}`,
       },
     ],
   };
+}
+
+// 返信の最後のコンポーネント (削除のボタンの行) を row に置き換える。null なら外す。
+// 複数の返信に分けた作品では、ボタンを最後の返信にだけ付けるため。
+export function withDeleteRow(
+  components: APIMessageTopLevelComponent[],
+  row: APIMessageTopLevelComponent | null,
+): APIMessageTopLevelComponent[] {
+  const body = components.slice(0, -1);
+  return row === null ? body : [...body, row];
+}
+
+// 続きを送り終える前に止めた作品の、最後に送る短い返信。削除のボタンを、送った返信の最後に置くために送る。
+export function buildTailComponents(
+  illust: IllustBody,
+  posterId: string,
+  group: ReplyGroup,
+): APIMessageTopLevelComponent[] {
+  const url = `${PIXIV_ORIGIN}/artworks/${illust.illustId}`;
+  return [
+    {
+      type: ComponentType.Container,
+      components: [
+        {
+          type: ComponentType.TextDisplay,
+          content: `-# [${escapeLinkLabel(illust.illustTitle)}](${url}) のページを、すべては出せなかった`,
+        },
+      ],
+    },
+    deleteRow(posterId, group),
+  ];
 }
 
 // 1 通に入らない分を載せる続きの返信。作品名だけを書き、作品の本文は 1 通目に任せる。

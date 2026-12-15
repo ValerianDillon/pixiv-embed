@@ -21,6 +21,7 @@ import {
 } from "discord.js";
 
 import {
+  collectGroup,
   createClient,
   describeOutcome,
   EMBED_COMMAND,
@@ -156,7 +157,10 @@ function messageOf(client: Client): Message {
 describe("postReply", () => {
   test("元のメッセージへの返信として、メンションの通知を止め、nonce を付けて送る", async () => {
     const { client, bodies } = clientOf(200);
-    await postReply(messageOf(client), replyOptions({ components: [], files: [] }));
+    // 作った返信の ID を返す。まとめて消すボタンが 1 通目の返信を指すのに使う。
+    expect(await postReply(messageOf(client), replyOptions({ components: [], files: [] }))).toBe(
+      "99",
+    );
     expect(bodies).toHaveLength(1);
     expect(bodies[0]).toMatchObject({
       allowed_mentions: { parse: [], replied_user: false },
@@ -422,5 +426,97 @@ describe("describeOutcome", () => {
     expect(describeOutcome({ found: 2, answered: 0, limited: 2, omitted: 0, incomplete: 0 })).toBe(
       "2 件の作品のうち、0 件に返信した。\n1 人が 1 分に出せる作品は 10 件までなので、2 件を省いた。",
     );
+  });
+});
+
+// 読んだ after ごとに、Discord と同じく新しい順でメッセージを返す偽物。1 回に 100 件を求めることも確かめる。
+function restWith(pages: Record<string, unknown[]>) {
+  const afters: string[] = [];
+  const rest: Pick<REST, "get"> = {
+    get: async (route, options) => {
+      expect(route).toBe("/channels/c1/messages");
+      expect(options?.query?.get("limit")).toBe("100");
+      const after = options?.query?.get("after") ?? "";
+      afters.push(after);
+      return pages[after] ?? [];
+    },
+  };
+  return { rest, afters };
+}
+
+describe("collectGroup", () => {
+  const BOT = "500";
+  const ORIGINAL = "1000";
+  const reply = (id: string, over: Partial<Record<string, unknown>> = {}) => ({
+    id,
+    author: { id: BOT },
+    message_reference: { message_id: ORIGINAL },
+    ...over,
+  });
+  const query = { channelId: "c1", group: { firstId: "2001" }, botId: BOT, originalId: ORIGINAL };
+
+  test("1 通目から押された返信までの、bot が同じ元のメッセージに返した返信を古い順に返す", async () => {
+    const { rest, afters } = restWith({
+      "2000": [
+        reply("2009"),
+        reply("2008"),
+        // 別の元のメッセージへの返信と、ほかの人のメッセージは除く。
+        reply("2006", { message_reference: { message_id: "1001" } }),
+        reply("2005", { author: { id: "600" } }),
+        reply("2003"),
+        reply("2001"),
+      ],
+    });
+    expect(await collectGroup(rest, { ...query, lastId: "2008" })).toEqual({
+      ids: ["2001", "2003", "2008"],
+      complete: true,
+    });
+    expect(afters).toEqual(["2000"]);
+  });
+
+  test("100 件ずつ読み進め、押された返信より後は数えない", async () => {
+    const first = Array.from({ length: 100 }, (_, i) =>
+      reply(String(2100 - i), i % 2 === 0 ? {} : { author: { id: "600" } }),
+    );
+    const { rest, afters } = restWith({
+      "2000": first,
+      "2100": [reply("2102"), reply("2101")],
+    });
+    const { ids, complete } = await collectGroup(rest, { ...query, lastId: "2101" });
+    expect(ids.at(0)).toBe("2002");
+    expect(ids.at(-1)).toBe("2101");
+    expect(ids).toHaveLength(51);
+    expect(complete).toBe(true);
+    expect(afters).toEqual(["2000", "2100"]);
+  });
+
+  test("押された返信まで 5 回で届かなければ、読み切れなかったとする", async () => {
+    const pages: Record<string, unknown[]> = {};
+    for (let p = 0; p < 7; p += 1) {
+      const base = 2000 + p * 100;
+      pages[String(base)] = Array.from({ length: 100 }, (_, i) => reply(String(base + 100 - i)));
+    }
+    const { rest, afters } = restWith(pages);
+    const { ids, complete } = await collectGroup(rest, { ...query, lastId: "9999" });
+    expect(ids).toHaveLength(500);
+    expect(complete).toBe(false);
+    expect(afters).toHaveLength(5);
+    // 5 回目で押された返信に届けば、読み切れたとする。
+    expect((await collectGroup(rest, { ...query, lastId: "2500" })).complete).toBe(true);
+  });
+
+  test("押された返信が読んだ中に無ければ、読み切れなかったとする", async () => {
+    // 履歴を読む権限が無いと、Discord は空の一覧を返す。
+    const empty = restWith({});
+    expect(await collectGroup(empty.rest, { ...query, lastId: "2008" })).toEqual({
+      ids: [],
+      complete: false,
+    });
+    // 押された返信が消えていて、その先のメッセージに飛んだとき。
+    const skipped = restWith({ "2000": [reply("2009"), reply("2003")] });
+    expect(await collectGroup(skipped.rest, { ...query, lastId: "2008" })).toEqual({
+      ids: ["2003"],
+      complete: false,
+    });
   });
 });

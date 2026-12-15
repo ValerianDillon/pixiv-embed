@@ -6,9 +6,11 @@ import type { Artwork, ArtworkLoader } from "./artwork";
 import type { FetchedImage } from "./pximg";
 import { fetchImage } from "./pximg";
 import type { ReplyInput } from "./render";
+import type { ReplyGroup } from "./render";
 import {
   buildContinuationComponents,
   buildReplyComponents,
+  buildTailComponents,
   MAX_IMAGES,
   selectImages,
   showsFullContent,
@@ -52,6 +54,8 @@ export interface Reply extends ReplyPayload {
   nextContinuation: () => Promise<ContinuationStep>;
   // まだ続きがあるか。続きの画像を取る前に送信の権限を確認するために使う。
   hasMoreContinuations: () => boolean;
+  // 続きを送り終える前に止めたときに、最後に送る短い返信 (まとめて消す削除のボタンを付ける)。
+  tailComponents: (group: ReplyGroup) => APIMessageTopLevelComponent[];
 }
 
 // artwork は、その画像を出す返信に使う作品情報である。取得そのものには使わない (src/imageCache.ts)。
@@ -144,6 +148,7 @@ async function compose(
     complete,
     nextContinuation,
     hasMoreContinuations: () => !stopped && packer.hasMore(),
+    tailComponents: (group) => buildTailComponents(artwork.illust, ctx.posterId, group),
   };
 }
 

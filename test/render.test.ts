@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
+import type { APIMessageTopLevelComponent } from "discord.js";
 import { ButtonStyle, ComponentType } from "discord.js";
 
 import type { Artwork } from "../src/artwork";
@@ -8,6 +9,10 @@ import type { ReplyInput } from "../src/render";
 import {
   buildContinuationComponents,
   buildReplyComponents,
+  buildTailComponents,
+  deleteRow,
+  parseDeleteId,
+  withDeleteRow,
   commentToText,
   escapeLinkLabel,
   escapeMarkdown,
@@ -464,6 +469,67 @@ describe("buildContinuationComponents", () => {
           },
         ],
       },
+    ]);
+  });
+});
+
+const row = (customId: string): APIMessageTopLevelComponent => ({
+  type: ComponentType.ActionRow,
+  components: [
+    {
+      type: ComponentType.Button,
+      style: ButtonStyle.Secondary,
+      label: "削除",
+      custom_id: customId,
+    },
+  ],
+});
+
+describe("削除のボタン", () => {
+  test("まとめて消すボタンには、1 通目の返信の ID を付け、読み戻せる", () => {
+    const group = { firstId: "1300000000000000001" };
+    expect(deleteRow("42")).toEqual(row("pixiv-embed:delete:42"));
+    expect(deleteRow("42", group)).toEqual(row("pixiv-embed:delete:42:1300000000000000001"));
+    expect(parseDeleteId("pixiv-embed:delete:42")).toEqual({ posterId: "42", group: null });
+    expect(parseDeleteId("pixiv-embed:delete:42:1300000000000000001")).toEqual({
+      posterId: "42",
+      group,
+    });
+  });
+
+  test("形の違う custom_id は読まない", () => {
+    for (const id of [
+      "pixiv-embed:other:42",
+      "pixiv-embed:delete:",
+      "pixiv-embed:delete:abc",
+      "pixiv-embed:delete:42:x",
+      "pixiv-embed:delete:42:1:2",
+    ])
+      expect(parseDeleteId(id)).toBeNull();
+  });
+
+  test("返信の最後の行 (削除のボタン) を置き換えるか外す", () => {
+    const body = { type: ComponentType.TextDisplay, content: "本文" } as const;
+    const old = deleteRow("42");
+    const next = deleteRow("42", { firstId: "1" });
+    expect(withDeleteRow([body, old], null)).toEqual([body]);
+    expect(withDeleteRow([body, old], next)).toEqual([body, next]);
+  });
+
+  test("止めた作品の最後の短い返信は、作品名のリンクと、まとめて消すボタンを持つ", () => {
+    const group = { firstId: "1300000000000000001" };
+    expect(buildTailComponents({ ...many, illustTitle: "a*b" }, "42", group)).toEqual([
+      {
+        type: ComponentType.Container,
+        components: [
+          {
+            type: ComponentType.TextDisplay,
+            content:
+              "-# [a\\*b](https://www.pixiv.net/artworks/900000002) のページを、すべては出せなかった",
+          },
+        ],
+      },
+      row("pixiv-embed:delete:42:1300000000000000001"),
     ]);
   });
 });
