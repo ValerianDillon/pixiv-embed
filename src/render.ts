@@ -11,7 +11,6 @@ import { toPximgPath } from "./pximg";
 
 export const MAX_IMAGES = 10;
 export const TEXT_MAX_CHARS = 4000;
-const ACCENT_COLOR = 0x00_96_fa;
 // 削除のボタンの custom_id。後ろに URL を貼った人の利用者 ID を付け、押した人がその人かを確認する。
 export const DELETE_BUTTON_PREFIX = "pixiv-embed:delete:";
 
@@ -186,10 +185,11 @@ function notesLine(input: ReplyInput): string {
   return notes.join(" · ");
 }
 
+// 並び (サイト名、作者名、作品名) と文字の大きさは、Discord が pixiv の URL に付ける埋め込みに合わせる。
+// 作者名をリンクにしないのは、markdown のリンクは青で表示され、埋め込みの通常の文字色の太字の作者名に合わせられないため。
 function heading(illust: IllustBody): string {
   const url = `${PIXIV_ORIGIN}/artworks/${illust.illustId}`;
-  const author = `${PIXIV_ORIGIN}/users/${illust.userId}`;
-  return `## [${escapeLinkLabel(illust.illustTitle)}](${url})\n[${escapeLinkLabel(illust.userName)}](${author})`;
+  return `-# pixiv\n**${escapeSymbols(illust.userName)}**\n### [${escapeLinkLabel(illust.illustTitle)}](${url})`;
 }
 
 function bodyText(illust: IllustBody): string {
@@ -220,7 +220,6 @@ export function buildReplyComponents(
 ): APIMessageTopLevelComponent[] {
   const container: APIMessageTopLevelComponent = {
     type: ComponentType.Container,
-    accent_color: ACCENT_COLOR,
     components: [
       { type: ComponentType.TextDisplay, content: replyText(input, ageRestrictedChannel) },
     ],
