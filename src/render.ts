@@ -156,6 +156,8 @@ export interface ReplyInput {
   imagesWithheld: "age" | "permission" | null;
   // 返信を出させた人の利用者 ID。削除のボタンに入れる。
   posterId: string;
+  // 1 通に入らない分を続きの返信で出すか。取れなかった続きは送らないので、通数は書かない。
+  continued: boolean;
 }
 
 function notesLine(input: ReplyInput): string {
@@ -173,6 +175,7 @@ function notesLine(input: ReplyInput): string {
       notes.push(
         `全 ${illust.pageCount} 枚中 ${selection.selectedPage} 枚目${shown === 0 ? " (画像を取得できなかった)" : ""}`,
       );
+    else if (input.continued) notes.push(`全 ${illust.pageCount} 枚 (続きは別の返信で表示)`);
     else if (illust.pageCount > shown && shown > 0) {
       const contiguous = !selection.gaps && shown === selection.paths.length;
       notes.push(`全 ${illust.pageCount} 枚 (${contiguous ? "最初の " : ""}${shown} 枚を表示)`);
@@ -231,18 +234,44 @@ export function buildReplyComponents(
       items: input.attachedNames.map((name) => ({ media: { url: `attachment://${name}` } })),
     });
   }
+  return [container, deleteRow(input.posterId)];
+}
+
+function deleteRow(posterId: string): APIMessageTopLevelComponent {
+  return {
+    type: ComponentType.ActionRow,
+    components: [
+      {
+        type: ComponentType.Button,
+        style: ButtonStyle.Secondary,
+        label: "削除",
+        custom_id: `${DELETE_BUTTON_PREFIX}${posterId}`,
+      },
+    ],
+  };
+}
+
+// 1 通に入らない分を載せる続きの返信。作品名だけを書き、作品の本文は 1 通目に任せる。
+export function buildContinuationComponents(
+  illust: IllustBody,
+  attachedNames: string[],
+  posterId: string,
+): APIMessageTopLevelComponent[] {
+  const url = `${PIXIV_ORIGIN}/artworks/${illust.illustId}`;
   return [
-    container,
     {
-      type: ComponentType.ActionRow,
+      type: ComponentType.Container,
       components: [
         {
-          type: ComponentType.Button,
-          style: ButtonStyle.Secondary,
-          label: "削除",
-          custom_id: `${DELETE_BUTTON_PREFIX}${input.posterId}`,
+          type: ComponentType.TextDisplay,
+          content: `-# [${escapeLinkLabel(illust.illustTitle)}](${url}) の続き`,
+        },
+        {
+          type: ComponentType.MediaGallery,
+          items: attachedNames.map((name) => ({ media: { url: `attachment://${name}` } })),
         },
       ],
     },
+    deleteRow(posterId),
   ];
 }

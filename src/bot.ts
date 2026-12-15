@@ -141,11 +141,26 @@ export async function postReply(
     reply: { messageReference: message, failIfNotExists: message.client.options.failIfNotExists },
   });
   const { body, files } = await payload.resolveBody().resolveFiles();
-  await message.client.rest.post(Routes.channelMessages(message.channelId), {
-    body,
-    files: files ?? undefined,
-    signal: AbortSignal.timeout(timeoutMs),
-  });
+  // AbortSignal.timeout を使わず、送り終えたらタイマーを止める。AbortSignal.timeout では、送り終えた本文 (画像) が締め切り
+  // まで GC で回収されず、続けて送るとメモリに積み上がった (2026-12-16 に、5 MB の返信を 60 通続けて送った直後の GC の後の
+  // RSS が、AbortSignal.timeout で 387 MB、止めるタイマーで 79 MB と実測した。保持の経路は確認していない)。
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(new DOMException("送信の締め切りを過ぎた", "TimeoutError")),
+    timeoutMs,
+  );
+  try {
+    await message.client.rest.post(Routes.channelMessages(message.channelId), {
+      body,
+      files: files ?? undefined,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+    // 送るたびに GC を走らせる。続けて送ると、送り終えた画像の回収が追いつかずにメモリが積み上がる
+    // (2026-12-16 に、1 通 24 MB の返信を 60 通続けて送り、最大 RSS が GC を走らせないと 1.36 GB になると実測した)。
+    Bun.gc(true);
+  }
 }
 
 // Discord の API が 401 を返すと、discord.js は REST のトークンを消し、以後の要求をすべて送らずに失敗させる。
@@ -215,12 +230,15 @@ export interface AnswerOutcome {
   limited: number;
   // 1 つのメッセージで応える数を超えて、found に入れなかった作品の数。
   omitted: number;
+  // 1 通目は送ったが、続きの返信を出し切れなかった作品の数 (answered に含む)。
+  incomplete: number;
 }
 
 // コマンドを使った人にだけ見える、結果の通知。
 // メッセージのすべての作品に返信したときは null を返し、何も伝えない。返信そのものが結果を示すため。
 export function describeOutcome(outcome: AnswerOutcome): string | null {
-  if (outcome.answered === outcome.found && outcome.omitted === 0) return null;
+  if (outcome.answered === outcome.found && outcome.omitted === 0 && outcome.incomplete === 0)
+    return null;
   const total = outcome.found + outcome.omitted;
   const lines = [`${total} 件の作品のうち、${outcome.answered} 件に返信した。`];
   if (outcome.omitted > 0)
@@ -231,6 +249,8 @@ export function describeOutcome(outcome: AnswerOutcome): string | null {
     lines.push(
       `1 人が 1 分に出せる作品は ${USER_LIMIT} 件までなので、${outcome.limited} 件を省いた。`,
     );
+  if (outcome.incomplete > 0)
+    lines.push(`${outcome.incomplete} 件の作品は、すべてのページを出せなかった。`);
   if (outcome.found - outcome.answered - outcome.limited > 0)
     lines.push("残りは、作品を取れなかったか、混み合っていたか、返信を送れなかった。");
   return lines.join("\n");
@@ -304,22 +324,37 @@ export function createClient(deps: BotDeps): Client {
   const fetchImg = deps.fetchImage ?? cachingFetcher(fetchImage, MAX_IMAGE_BYTES);
 
   // メッセージの作品に返信する。requesterId は、回数を数え、返信の削除のボタンを押せる人である。
+  // perms は処理の始めの bot の権限で、メニューでは Discord が interaction に付けた権限である。
   async function answer(
     message: Message<true>,
     links: ExtractedLinks,
     requesterId: string,
     perms: Readonly<PermissionsBitField>,
   ): Promise<AnswerOutcome> {
-    const ctx = {
-      ageRestricted: () => fetchAgeRestricted(client.rest, message.channelId),
-      canAttach: perms.has(PermissionFlagsBits.AttachFiles),
-      posterId: requesterId,
-    };
     const outcome: AnswerOutcome = {
       found: links.artworks.length,
       answered: 0,
       limited: 0,
       omitted: links.omitted,
+      incomplete: 0,
+    };
+    // 送るたびに、送信 (画像を載せるなら添付も) の権限を discord.js の cache から求め直す。
+    // 作品を順に処理し、ページの多い作品は続きを送るのに時間がかかるので、処理の始めの権限は古くなりうる。
+    // 送れなくなったチャンネルに送信を試みないため。
+    // チャンネルが cache から消えると message.channel は null になる。
+    const livePerms = (): Readonly<PermissionsBitField> | null => {
+      const me = client.user;
+      const channel = message.channel as GuildTextBasedChannel | null;
+      return me === null || channel === null ? null : channel.permissionsFor(me);
+    };
+    // 添付は、処理の始めの権限と今の権限の両方にあるときだけ使う。メニューでは、Discord が interaction で伝えた
+    // 権限のほうが cache より新しいことがある。処理のあいだに与えられた添付の権限は、次に応えるときから使う。
+    const canAttachNow = (): boolean =>
+      perms.has(PermissionFlagsBits.AttachFiles) &&
+      livePerms()?.has(PermissionFlagsBits.AttachFiles) === true;
+    const canSendNow = (withFiles: boolean): boolean => {
+      const live = livePerms();
+      return live !== null && canReply(message.channel, live) && (!withFiles || canAttachNow());
     };
     for (const ref of links.artworks) {
       if (!rate.take(requesterId)) {
@@ -327,21 +362,67 @@ export function createClient(deps: BotDeps): Client {
         continue;
       }
       let sent = false;
+      let incomplete = false;
       try {
         // 作品の順に返信が並ぶよう、1 つのメッセージの作品は順に処理する。
         // eslint-disable-next-line no-await-in-loop
         const accepted = await queue.run(async () => {
-          const payload = await buildReply(ref, deps.loader, ctx, fetchImg);
-          if (payload === null) return;
-          await postReply(message, replyOptions(payload));
+          // 添付の権限も作品ごとに読み直す。前の作品の続きを送るあいだに外されうるため。
+          const ctx = {
+            ageRestricted: () => fetchAgeRestricted(client.rest, message.channelId),
+            canAttach: canAttachNow(),
+            posterId: requesterId,
+          };
+          const reply = await buildReply(ref, deps.loader, ctx, fetchImg);
+          if (reply === null) return;
+          if (!canSendNow(reply.files.length > 0)) {
+            console.warn(`作品 ${ref.id} に返信しない: 送信の権限が無くなった`);
+            return;
+          }
+          // 処理の始めには添付できたのに外された作品は、画像を出さないと決めた返信でも出し切れなかったとする。
+          if (!reply.complete || (perms.has(PermissionFlagsBits.AttachFiles) && !ctx.canAttach)) {
+            incomplete = true;
+          }
+          // 1 通目の画像は、送った後に参照を残さない。続きを送るあいだも持ち続けないため。
+          await postReply(
+            message,
+            replyOptions({ components: reply.components, files: reply.files.splice(0) }),
+          );
           sent = true;
+          // 続きは 1 通目と同じ作業の枠の中で順に送る。枠を空けると、続きの画像を抱えた送信が枠の数を超えて積み上がるため。
+          // 権限は、画像を取る前 (取っても送れないなら取らない) と、取った後の送る直前の両方で確認する。
+          while (reply.hasMoreContinuations()) {
+            if (!canSendNow(true)) {
+              incomplete = true;
+              break;
+            }
+            // eslint-disable-next-line no-await-in-loop
+            const step = await reply.nextContinuation();
+            if (step.done) break;
+            const { part } = step;
+            if (part === null) {
+              incomplete = true;
+              continue;
+            }
+            if (!part.complete) incomplete = true;
+            if (!canSendNow(true)) {
+              incomplete = true;
+              break;
+            }
+            // eslint-disable-next-line no-await-in-loop
+            await postReply(message, replyOptions(part.payload));
+          }
         });
         if (!accepted) console.warn(`作品 ${ref.id} に応えない: 待ち行列があふれた`);
       } catch (error) {
-        // 1 作品の失敗で、同じメッセージの残りの作品を諦めない。
-        console.warn(`作品 ${ref.id} に返信できない (${errorName(error)})`);
+        // 1 作品の失敗で、同じメッセージの残りの作品を諦めない。続きの送信の失敗では、残りの続きを送らない。
+        if (sent) incomplete = true;
+        console.warn(
+          `作品 ${ref.id} に${sent ? "続きの返信を送れない" : "返信できない"} (${errorName(error)})`,
+        );
       } finally {
         if (sent) outcome.answered += 1;
+        if (sent && incomplete) outcome.incomplete += 1;
       }
     }
 
@@ -353,8 +434,13 @@ export function createClient(deps: BotDeps): Client {
       message.webhookId === null &&
       outcome.answered > 0 &&
       outcome.answered === outcome.found &&
+      outcome.incomplete === 0 &&
       !links.hasOtherLinks &&
-      perms.has(PermissionFlagsBits.ManageMessages)
+      // 処理のあいだに外されうるので今の権限も見る。メニューでは interaction の権限のほうが cache より新しいことが
+      // あるので、処理の始めの権限も見る。チャンネルを見る権限が無ければ、Discord はほかの権限も無いものとして扱う。
+      perms.has(PermissionFlagsBits.ManageMessages) &&
+      livePerms()?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ManageMessages]) ===
+        true
     ) {
       try {
         await message.suppressEmbeds(true);

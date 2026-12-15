@@ -6,7 +6,13 @@ import type { Artwork, ArtworkLoader } from "./artwork";
 import type { FetchedImage } from "./pximg";
 import { fetchImage } from "./pximg";
 import type { ReplyInput } from "./render";
-import { buildReplyComponents, selectImages, showsFullContent } from "./render";
+import {
+  buildContinuationComponents,
+  buildReplyComponents,
+  MAX_IMAGES,
+  selectImages,
+  showsFullContent,
+} from "./render";
 import type { ArtworkRef } from "./urls";
 
 // 添付の上限は 1 ファイル 20 MiB (Discord の文書の Uploading Files)、メッセージを送る要求の全体で 25 MiB (Create Message) である。
@@ -29,6 +35,25 @@ export interface ReplyPayload {
   files: FetchedImage[];
 }
 
+// 続きの 1 通。complete は、その続きに載せるはずの画像をすべて取れたか。
+export interface ContinuationPart {
+  payload: ReplyPayload;
+  complete: boolean;
+}
+
+// 続きを 1 通ずつ求めた結果。part が null なら、その続きは送らない (画像を 1 枚も取れなかったか、止めた)。
+export type ContinuationStep = { done: true } | { done: false; part: ContinuationPart | null };
+
+export interface Reply extends ReplyPayload {
+  // 1 通目に載せるはずの画像をすべて取れたか。年齢制限や添付の権限で画像を出さないと決めた返信は true とする。
+  complete: boolean;
+  // 10 枚か 1 通の容量の上限を超える分を載せる続きの返信を、1 通ずつ求める。done が返るまで順に呼ぶ。
+  // 呼んだときに画像を取るので、メモリに置く画像は 1 通分と、次の返信に繰り越す 1 枚にとどまる。
+  nextContinuation: () => Promise<ContinuationStep>;
+  // まだ続きがあるか。続きの画像を取る前に送信の権限を確認するために使う。
+  hasMoreContinuations: () => boolean;
+}
+
 // artwork は、その画像を出す返信に使う作品情報である。取得そのものには使わない (src/imageCache.ts)。
 export type ImageFetcher = (
   path: string,
@@ -42,7 +67,7 @@ export async function buildReply(
   loader: ArtworkLoader,
   ctx: ChannelContext,
   fetchImg: ImageFetcher = fetchImage,
-): Promise<ReplyPayload | null> {
+): Promise<Reply | null> {
   const artwork = await loader.load(ref.id);
   if (artwork === null) return null;
   const adult = await ctx.ageRestricted();
@@ -62,32 +87,116 @@ async function compose(
   ctx: ChannelContext,
   adult: boolean,
   fetchImg: ImageFetcher,
-): Promise<ReplyPayload> {
-  const selection = selectImages(artwork.illust, artwork.pages, ref.page);
+): Promise<Reply> {
+  // ページの数で区切らない。選ぶページは pixiv の一覧と作品のページ数を超えない (selectImages)。
+  // 持ち主が、ページの多い作品はまれと見て、すべてのページを出すことを選んだ。
+  const selection = selectImages(artwork.illust, artwork.pages, ref.page, Number.POSITIVE_INFINITY);
   let imagesWithheld: ReplyInput["imagesWithheld"] = null;
   if (!showsFullContent(artwork.illust, adult)) imagesWithheld = "age";
   else if (!ctx.canAttach) imagesWithheld = "permission";
 
-  const files: FetchedImage[] = [];
-  if (imagesWithheld === null) {
-    let total = 0;
-    for (const path of selection.paths) {
-      const remaining = MAX_TOTAL_IMAGE_BYTES - total;
-      if (remaining <= 0) break;
-      // 順に取る。並べて取ると、全体の上限で省く画像を決める前に、省く画像まで取ってしまうため。
-      // eslint-disable-next-line no-await-in-loop
-      const image = await fetchImg(path, Math.min(MAX_IMAGE_BYTES, remaining), artwork);
-      if (image === null) continue;
-      total += image.data.byteLength;
-      files.push(image);
-    }
-  }
+  const packer = imagePacker(imagesWithheld === null ? selection.paths : [], artwork, fetchImg);
+  const first = await packer.next();
   const input: ReplyInput = {
     artwork,
-    selection,
-    attachedNames: files.map((f) => f.name),
+    selection: { ...selection, paths: first.attempted },
+    attachedNames: first.files.map((f) => f.name),
     imagesWithheld,
     posterId: ctx.posterId,
+    continued: packer.hasMore(),
   };
-  return { components: buildReplyComponents(input, adult), files };
+  // 続きは 1 通目と同じ作品情報から選んだ画像を載せる。作品情報を読み直さないのは、読み直した一覧で選び直すと、
+  // ページの位置が 1 通目とずれ、欠けや重なりを見分けられなくなるため。年齢区分の古さは、1 通目と同じく作品情報の
+  // 保存の期間 (10 分) と送るあいだの時間までである。
+  // 年齢制限のある作品は、続きごとにチャンネルの年齢制限を読み直し、外されていたら、その続きと以後の続きを出さない。
+  let stopped = false;
+  const nextContinuation = async (): Promise<ContinuationStep> => {
+    if (stopped || !packer.hasMore()) return { done: true };
+    const batch = await packer.next();
+    if (!showsFullContent(artwork.illust, false) && !(await ctx.ageRestricted())) {
+      stopped = true;
+      return { done: false, part: null };
+    }
+    if (batch.files.length === 0) return { done: false, part: null };
+    return {
+      done: false,
+      part: {
+        payload: {
+          components: buildContinuationComponents(
+            artwork.illust,
+            batch.files.map((f) => f.name),
+            ctx.posterId,
+          ),
+          files: batch.files,
+        },
+        complete: batch.missing === 0,
+      },
+    };
+  };
+  // ページ番号の無い URL では、ページの一覧が作品のページ数より短いか取れずに表紙だけになったときも、出し切れなかったとする。
+  const expected = selection.selectedPage === null ? artwork.illust.pageCount : 1;
+  const complete =
+    imagesWithheld !== null ||
+    (!selection.gaps && selection.paths.length === expected && first.missing === 0);
+  return {
+    components: buildReplyComponents(input, adult),
+    files: first.files,
+    complete,
+    nextContinuation,
+    hasMoreContinuations: () => !stopped && packer.hasMore(),
+  };
+}
+
+interface PackedBatch {
+  files: FetchedImage[];
+  // この返信のために取りに行った画像の path。
+  attempted: string[];
+  // 取れなかった画像の数。
+  missing: number;
+}
+
+// paths の画像を順に、1 通に 10 枚までと 1 通の合計の上限までを詰める。合計の上限に入らなかった画像は、
+// 捨てずに次の返信の最初に回す。1 枚の上限を超える画像と取れなかった画像は省き、missing に数える。
+// 順に取る。並べて取ると、1 通に入らない画像まで先に取ってメモリに抱えるため。
+function imagePacker(
+  paths: string[],
+  artwork: Artwork,
+  fetchImg: ImageFetcher,
+): { next: () => Promise<PackedBatch>; hasMore: () => boolean } {
+  let cursor = 0;
+  let carried: { path: string; image: FetchedImage } | null = null;
+  return {
+    hasMore: () => carried !== null || cursor < paths.length,
+    next: async () => {
+      const batch: PackedBatch = { files: [], attempted: [], missing: 0 };
+      let total = 0;
+      if (carried !== null) {
+        batch.files.push(carried.image);
+        batch.attempted.push(carried.path);
+        total = carried.image.data.byteLength;
+        carried = null;
+      }
+      // 1 通に取りに行く画像を 10 枚までにする。取れなかった画像の代わりに先のページを取りに行くと、取れない画像が
+      // 続く作品では、取れた画像の返信が残りのページをすべて試すまで送られないため。
+      while (batch.attempted.length < MAX_IMAGES && cursor < paths.length) {
+        const path = paths[cursor] as string;
+        cursor += 1;
+        // eslint-disable-next-line no-await-in-loop
+        const image = await fetchImg(path, MAX_IMAGE_BYTES, artwork);
+        if (image === null) {
+          batch.attempted.push(path);
+          batch.missing += 1;
+          continue;
+        }
+        if (total + image.data.byteLength > MAX_TOTAL_IMAGE_BYTES) {
+          carried = { path, image };
+          break;
+        }
+        batch.attempted.push(path);
+        total += image.data.byteLength;
+        batch.files.push(image);
+      }
+      return batch;
+    },
+  };
 }
