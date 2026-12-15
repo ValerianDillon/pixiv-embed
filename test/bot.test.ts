@@ -364,7 +364,7 @@ describe("メニューのコマンド", () => {
     });
   });
 
-  test("システムのメッセージには、返信を試みずに送れないと伝える", async () => {
+  test("システムのメッセージには、返信を試みずに返信できないと伝える", async () => {
     const { interaction, replies } = commandOf(
       "https://www.pixiv.net/artworks/900000001",
       textChannel,
@@ -374,7 +374,7 @@ describe("メニューのコマンド", () => {
     await run(interaction);
     expect(replies.at(-1)).toEqual({
       edit: {
-        content: "bot がこのチャンネルに返信を送れない。",
+        content: "このメッセージには返信できない。",
         allowedMentions: { parse: [], repliedUser: false },
       },
     });

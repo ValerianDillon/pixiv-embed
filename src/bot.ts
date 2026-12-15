@@ -377,16 +377,17 @@ export function createClient(deps: BotDeps): Client {
     let text: string;
     // チャンネルを先に見る。チャンネルが discord.js の cache に無いと、その種類 (スレッドか、ロックされているか) を
     // 確認できず、送れるかを決められないので、URL の有無より先に送れないと伝える。
-    // システムのメッセージ (参加の通知など) には返信できない。
     if (
       interaction.channel === null ||
       !interaction.channel.isTextBased() ||
       interaction.channel.isDMBased() ||
       !message.inGuild() ||
-      message.system ||
       !canReply(interaction.channel, interaction.appPermissions)
     ) {
       text = "bot がこのチャンネルに返信を送れない。";
+    } else if (message.system) {
+      // システムのメッセージ (参加の通知など) には、Discord が返信を受け付けない。
+      text = "このメッセージには返信できない。";
     } else if (links.artworks.length === 0) {
       text = "このメッセージには、応えられる pixiv の作品の URL が無い。";
     } else {
