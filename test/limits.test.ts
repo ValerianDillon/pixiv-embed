@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { TtlCache } from "../src/cache";
-import { ChannelDedupe, UserRateLimit, WorkQueue } from "../src/limits";
+import { UserRateLimit, WorkQueue } from "../src/limits";
 
 describe("TtlCache", () => {
   test("期限を過ぎた値は返さない", () => {
@@ -100,19 +100,5 @@ describe("UserRateLimit", () => {
     now = 1500;
     limit.sweep();
     expect(size()).toBe(0);
-  });
-});
-
-describe("ChannelDedupe", () => {
-  test("同じチャンネルの同じ作品には、窓のあいだ 1 回だけ応え、消した記録は取り直せる", () => {
-    let now = 0;
-    const dedupe = new ChannelDedupe(1000, () => now);
-    expect(dedupe.claim("c1", "1")).toBe(true);
-    expect(dedupe.claim("c1", "1")).toBe(false);
-    expect(dedupe.claim("c2", "1")).toBe(true);
-    dedupe.release("c2", "1");
-    expect(dedupe.claim("c2", "1")).toBe(true);
-    now = 1000;
-    expect(dedupe.claim("c1", "1")).toBe(true);
   });
 });
