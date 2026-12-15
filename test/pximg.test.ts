@@ -10,6 +10,7 @@ describe("isAllowedPximgPath", () => {
     "img-master/img/2026/12/08/02/13/07/900000003_p0_master1200.jpg",
     "img-master/img/2026/12/08/02/13/07/900000003_p13_master1200.png",
     "img-master/img/2026/12/07/00/18/41/900000001_master1200.jpg",
+    "img-master/img/2026/12/08/02/13/07/900000003-0123456789abcdef0123456789abcdef_p0_master1200.jpg",
   ])("許す: %s", (path) => {
     expect(isAllowedPximgPath(path)).toBe(true);
   });
@@ -23,6 +24,9 @@ describe("isAllowedPximgPath", () => {
     "img-master/img/2026/12/08/02/13/07/900000003_p0_master1200.jpg?x=1",
     "img-master/img/2026/12/08/02/13/07/900000003_p0_master1200.jpg/",
     "img-master%2Fimg/2026/12/08/02/13/07/900000003_p0_master1200.jpg",
+    "img-master/img/2026/12/08/02/13/07/900000003-0123456789abcdef_p0_master1200.jpg",
+    "img-master/img/2026/12/08/02/13/07/900000003-0123456789ABCDEF0123456789ABCDEF_p0_master1200.jpg",
+    "img-master/img/2026/12/08/02/13/07/900000003-../0123456789abcdef0123456789ab_p0_master1200.jpg",
     "",
   ])("許さない: %s", (path) => {
     expect(isAllowedPximgPath(path)).toBe(false);
@@ -40,6 +44,16 @@ describe("toPximgPath", () => {
   test("ファイル名の作品 ID が返信する作品と違う URL は許さない", () => {
     expect(toPximgPath(`https://i.pximg.net/${IMG_PATH}`, "900000004")).toBeNull();
     expect(toPximgPath(`https://i.pximg.net/${IMG_PATH}`, "90000000")).toBeNull();
+  });
+
+  test("ログイン限定の作品の、作品 ID の後ろにハッシュの付いたファイル名も、作品 ID を照合して許す", () => {
+    const hashed = IMG_PATH.replace(
+      "900000003_p0",
+      "900000003-0123456789abcdef0123456789abcdef_p0",
+    );
+    expect(toPximgPath(`https://i.pximg.net/${hashed}`, "900000003")).toBe(hashed);
+    expect(toPximgPath(`https://i.pximg.net/${hashed}`, "900000004")).toBeNull();
+    expect(toPximgPath(`https://i.pximg.net/${hashed}`, "90000000")).toBeNull();
   });
 });
 
