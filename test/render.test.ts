@@ -36,7 +36,7 @@ function input(
 }
 
 const HEAD_TALL =
-  "## [縦に長い 2 枚の見本](https://www.pixiv.net/artworks/900000003)\n[見本の作者 C](https://www.pixiv.net/users/900000103)";
+  "-# pixiv\n**見本の作者 C**\n### [縦に長い 2 枚の見本](https://www.pixiv.net/artworks/900000003)";
 const BODY_TALL =
   "試験のために合成した、縦に長い 2 枚の作品の説明文です。\n\n\\#見本 \\#Test/Fixture \\#縦長\\(2 枚\\) \\#合成・データ \\#試験用";
 
@@ -325,10 +325,14 @@ describe("replyText", () => {
     expect(text).toEndWith("\\_…");
   });
 
-  test("作品名と作者名の記号は打ち消し、リンクのラベルを閉じさせない", () => {
-    const odd = { ...ugoira, illustTitle: "[a](https://evil.example)", userName: "*b*" };
+  test("作品名と作者名の記号は打ち消し、リンクのラベルと太字を閉じさせない", () => {
+    const odd = {
+      ...ugoira,
+      illustTitle: "[a](https://evil.example)",
+      userName: "*b* [c](https://evil.example)",
+    };
     expect(replyText(input({ illust: odd, pages: null }), false)).toStartWith(
-      "## [\\[a\\]\\(https://evil.example\\)](https://www.pixiv.net/artworks/900000001)\n[\\*b\\*](https://www.pixiv.net/users/",
+      "-# pixiv\n**\\*b\\* \\[c\\]\\(https://evil.example\\)**\n### [\\[a\\]\\(https://evil.example\\)](https://www.pixiv.net/artworks/900000001)",
     );
   });
 });
@@ -338,7 +342,6 @@ describe("buildReplyComponents", () => {
     expect(buildReplyComponents(input({ illust: tall, pages: tallPages }), false)).toEqual([
       {
         type: ComponentType.Container,
-        accent_color: 0x0096fa,
         components: [
           { type: ComponentType.TextDisplay, content: `${HEAD_TALL}\n全 2 枚\n\n${BODY_TALL}` },
           {
