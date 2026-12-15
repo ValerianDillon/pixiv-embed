@@ -272,7 +272,7 @@ describe("replyText", () => {
   test("続きの返信に分けて出す作品は、総数と、11 枚目以降が続きの返信にあることを書く", () => {
     expect(
       replyText(input({ illust: many, pages: manyPages }, null, { continued: true }), false),
-    ).toContain("\n全 14 枚 (11 枚目以降は続きの返信で表示)\n\n");
+    ).toContain("\n全 14 枚 (続きは別の返信で表示)\n\n");
   });
 
   test("ページ番号を指定すると、何枚目かを書く。画像が無ければそのことも書く", () => {

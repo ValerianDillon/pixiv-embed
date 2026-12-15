@@ -175,8 +175,7 @@ function notesLine(input: ReplyInput): string {
       notes.push(
         `全 ${illust.pageCount} 枚中 ${selection.selectedPage} 枚目${shown === 0 ? " (画像を取得できなかった)" : ""}`,
       );
-    else if (input.continued)
-      notes.push(`全 ${illust.pageCount} 枚 (11 枚目以降は続きの返信で表示)`);
+    else if (input.continued) notes.push(`全 ${illust.pageCount} 枚 (続きは別の返信で表示)`);
     else if (illust.pageCount > shown && shown > 0) {
       const contiguous = !selection.gaps && shown === selection.paths.length;
       notes.push(`全 ${illust.pageCount} 枚 (${contiguous ? "最初の " : ""}${shown} 枚を表示)`);

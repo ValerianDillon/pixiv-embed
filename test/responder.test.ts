@@ -187,7 +187,7 @@ describe("buildReply", () => {
       fetcher,
     );
     expect(reply?.files).toHaveLength(10);
-    expect(JSON.stringify(reply?.components)).toContain("全 14 枚 (11 枚目以降は続きの返信で表示)");
+    expect(JSON.stringify(reply?.components)).toContain("全 14 枚 (続きは別の返信で表示)");
     expect(reply?.continuations).toHaveLength(1);
     expect(requests).toHaveLength(10);
     const next = await reply?.continuations[0]?.();
@@ -311,6 +311,51 @@ describe("buildReply", () => {
       ok.fetcher,
     );
     expect(withheld?.complete).toBe(true);
+  });
+
+  test("ページの一覧が作品のページ数より短いか取れなければ、出し切れなかったとする", async () => {
+    const { fetcher } = imagesOf();
+    const short = await buildReply(
+      { id: "900000002", page: null },
+      loaderOf({ illust: many, pages: manyPages.slice(0, 12) }),
+      plain,
+      fetcher,
+    );
+    expect(short?.complete).toBe(false);
+    const none = await buildReply(
+      { id: "900000002", page: null },
+      loaderOf({ illust: many, pages: null }),
+      plain,
+      fetcher,
+    );
+    expect(none?.files).toHaveLength(1);
+    expect(none?.complete).toBe(false);
+    const single = await buildReply(
+      { id: "900000002", page: 5 },
+      loaderOf({ illust: many, pages: manyPages }),
+      plain,
+      fetcher,
+    );
+    expect(single?.complete).toBe(true);
+  });
+
+  test("年齢制限のある作品の続きは、画像を取るあいだにチャンネルの年齢制限が外されても出さない", async () => {
+    let restricted = true;
+    const inner = imagesOf();
+    // 続きの画像を取ったところで年齢制限を外す。
+    const fetcher: ImageFetcher = async (path, maxBytes, artwork) => {
+      const image = await inner.fetcher(path, maxBytes, artwork);
+      if (path.includes("_p13_")) restricted = false;
+      return image;
+    };
+    const reply = await buildReply(
+      { id: "900000002", page: null },
+      loaderOf({ illust: { ...many, xRestrict: 1 }, pages: manyPages }),
+      { ...adult, ageRestricted: async () => restricted },
+      fetcher,
+    );
+    expect(reply?.files).toHaveLength(10);
+    expect(await reply?.continuations[0]?.()).toBeNull();
   });
 
   test("画像を出さない返信には、続きを付けない", async () => {

@@ -141,11 +141,26 @@ export async function postReply(
     reply: { messageReference: message, failIfNotExists: message.client.options.failIfNotExists },
   });
   const { body, files } = await payload.resolveBody().resolveFiles();
-  await message.client.rest.post(Routes.channelMessages(message.channelId), {
-    body,
-    files: files ?? undefined,
-    signal: AbortSignal.timeout(timeoutMs),
-  });
+  // AbortSignal.timeout を使わず、送り終えたらタイマーを止める。AbortSignal.timeout では、送り終えた本文 (画像) が締め切り
+  // まで GC で回収されず、続けて送るとメモリに積み上がった (2026-12-16 に、5 MB の返信を 60 通続けて送った直後の GC の後の
+  // RSS が、AbortSignal.timeout で 387 MB、止めるタイマーで 79 MB と実測した。保持の経路は確認していない)。
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(new DOMException("送信の締め切りを過ぎた", "TimeoutError")),
+    timeoutMs,
+  );
+  try {
+    await message.client.rest.post(Routes.channelMessages(message.channelId), {
+      body,
+      files: files ?? undefined,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+    // 送るたびに GC を走らせる。続けて送ると、送り終えた画像の回収が追いつかずにメモリが積み上がる
+    // (2026-12-16 に、1 通 24 MB の返信を 60 通続けて送り、最大 RSS が GC を走らせないと 1.36 GB になると実測した)。
+    Bun.gc(true);
+  }
 }
 
 // Discord の API が 401 を返すと、discord.js は REST のトークンを消し、以後の要求をすべて送らずに失敗させる。

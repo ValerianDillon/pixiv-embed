@@ -130,8 +130,13 @@ async function compose(
       complete: batch.length === paths.length,
     };
   });
+  // ページ番号の無い URL では、ページの一覧が作品のページ数より短いか取れずに表紙だけになったときも、出し切れなかったとする。
+  const expected = selection.selectedPage === null ? artwork.illust.pageCount : 1;
   const complete =
-    imagesWithheld !== null || (!selection.gaps && files.length === (batches[0]?.length ?? 0));
+    imagesWithheld !== null ||
+    (!selection.gaps &&
+      selection.paths.length === expected &&
+      files.length === (batches[0]?.length ?? 0));
   return { components: buildReplyComponents(input, adult), files, complete, continuations };
 }
 
