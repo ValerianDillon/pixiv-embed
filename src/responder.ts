@@ -6,7 +6,14 @@ import type { Artwork, ArtworkLoader } from "./artwork";
 import type { FetchedImage } from "./pximg";
 import { fetchImage } from "./pximg";
 import type { ReplyInput } from "./render";
-import { buildReplyComponents, selectImages, showsFullContent } from "./render";
+import {
+  buildContinuationComponents,
+  buildReplyComponents,
+  MAX_IMAGES,
+  MAX_PAGES,
+  selectImages,
+  showsFullContent,
+} from "./render";
 import type { ArtworkRef } from "./urls";
 
 // 添付の上限は 1 ファイル 20 MiB (Discord の文書の Uploading Files)、メッセージを送る要求の全体で 25 MiB (Create Message) である。
@@ -29,6 +36,12 @@ export interface ReplyPayload {
   files: FetchedImage[];
 }
 
+export interface Reply extends ReplyPayload {
+  // 11 枚目以降を 10 枚ずつ載せる続きの返信。順に呼び、null が返ったものは送らない。
+  // 呼んだときに画像を取るので、メモリに置く画像は 1 通分にとどまる。
+  continuations: (() => Promise<ReplyPayload | null>)[];
+}
+
 // artwork は、その画像を出す返信に使う作品情報である。取得そのものには使わない (src/imageCache.ts)。
 export type ImageFetcher = (
   path: string,
@@ -42,7 +55,7 @@ export async function buildReply(
   loader: ArtworkLoader,
   ctx: ChannelContext,
   fetchImg: ImageFetcher = fetchImage,
-): Promise<ReplyPayload | null> {
+): Promise<Reply | null> {
   const artwork = await loader.load(ref.id);
   if (artwork === null) return null;
   const adult = await ctx.ageRestricted();
@@ -62,32 +75,68 @@ async function compose(
   ctx: ChannelContext,
   adult: boolean,
   fetchImg: ImageFetcher,
-): Promise<ReplyPayload> {
-  const selection = selectImages(artwork.illust, artwork.pages, ref.page);
+): Promise<Reply> {
+  const selection = selectImages(artwork.illust, artwork.pages, ref.page, MAX_PAGES);
   let imagesWithheld: ReplyInput["imagesWithheld"] = null;
   if (!showsFullContent(artwork.illust, adult)) imagesWithheld = "age";
   else if (!ctx.canAttach) imagesWithheld = "permission";
 
-  const files: FetchedImage[] = [];
-  if (imagesWithheld === null) {
-    let total = 0;
-    for (const path of selection.paths) {
-      const remaining = MAX_TOTAL_IMAGE_BYTES - total;
-      if (remaining <= 0) break;
-      // 順に取る。並べて取ると、全体の上限で省く画像を決める前に、省く画像まで取ってしまうため。
-      // eslint-disable-next-line no-await-in-loop
-      const image = await fetchImg(path, Math.min(MAX_IMAGE_BYTES, remaining), artwork);
-      if (image === null) continue;
-      total += image.data.byteLength;
-      files.push(image);
-    }
+  const batches: string[][] = [];
+  for (let i = 0; i < selection.paths.length; i += MAX_IMAGES) {
+    batches.push(selection.paths.slice(i, i + MAX_IMAGES));
   }
+  const files =
+    imagesWithheld === null ? await fetchBatch(batches[0] ?? [], artwork, fetchImg) : [];
   const input: ReplyInput = {
     artwork,
-    selection,
+    selection: { ...selection, paths: batches[0] ?? [] },
     attachedNames: files.map((f) => f.name),
     imagesWithheld,
     posterId: ctx.posterId,
+    messageCount: imagesWithheld === null ? Math.max(batches.length, 1) : 1,
   };
-  return { components: buildReplyComponents(input, adult), files };
+  const rest = imagesWithheld === null ? batches.slice(1) : [];
+  // 年齢制限のある作品は、続きを送る前にもチャンネルの年齢制限を読み直し、外されていたらそこで止める。
+  let stopped = false;
+  const continuations = rest.map((paths, index) => async (): Promise<ReplyPayload | null> => {
+    if (stopped) return null;
+    const batch = await fetchBatch(paths, artwork, fetchImg);
+    if (!showsFullContent(artwork.illust, false) && !(await ctx.ageRestricted())) {
+      stopped = true;
+      return null;
+    }
+    if (batch.length === 0) return null;
+    return {
+      components: buildContinuationComponents(
+        artwork.illust,
+        index + 2,
+        batches.length,
+        batch.map((f) => f.name),
+        ctx.posterId,
+      ),
+      files: batch,
+    };
+  });
+  return { components: buildReplyComponents(input, adult), files, continuations };
+}
+
+// 1 通分の画像を取る。1 枚の上限と 1 通の合計の上限を超える画像は省く。
+async function fetchBatch(
+  paths: string[],
+  artwork: Artwork,
+  fetchImg: ImageFetcher,
+): Promise<FetchedImage[]> {
+  const files: FetchedImage[] = [];
+  let total = 0;
+  for (const path of paths) {
+    const remaining = MAX_TOTAL_IMAGE_BYTES - total;
+    if (remaining <= 0) break;
+    // 順に取る。並べて取ると、全体の上限で省く画像を決める前に、省く画像まで取ってしまうため。
+    // eslint-disable-next-line no-await-in-loop
+    const image = await fetchImg(path, Math.min(MAX_IMAGE_BYTES, remaining), artwork);
+    if (image === null) continue;
+    total += image.data.byteLength;
+    files.push(image);
+  }
+  return files;
 }

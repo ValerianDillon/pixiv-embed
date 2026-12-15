@@ -177,4 +177,66 @@ describe("buildReply", () => {
     expect(full?.files).toHaveLength(3);
     expect(eight.requests).toHaveLength(3);
   });
+
+  test("11 枚目以降は、続きの返信に 10 枚ずつ載せ、呼んだときに取る", async () => {
+    const { fetcher, requests } = imagesOf();
+    const reply = await buildReply(
+      { id: "900000002", page: null },
+      loaderOf({ illust: many, pages: manyPages }),
+      plain,
+      fetcher,
+    );
+    expect(reply?.files).toHaveLength(10);
+    expect(JSON.stringify(reply?.components)).toContain("全 14 枚 (2 通に分けて表示)");
+    expect(reply?.continuations).toHaveLength(1);
+    expect(requests).toHaveLength(10);
+    const next = await reply?.continuations[0]?.();
+    expect(names(next?.files)).toEqual(
+      [10, 11, 12, 13].map((n) => `900000002_p${n}_master1200.jpg`),
+    );
+    expect(JSON.stringify(next?.components)).toContain("の続き (2/2)");
+  });
+
+  test("年齢制限のある作品の続きは、送る前にチャンネルの年齢制限が外されていれば出さず、以後も出さない", async () => {
+    let restricted = true;
+    const { fetcher } = imagesOf();
+    // 25 ページの作品にして、続きを 2 通にする。
+    const first = manyPages[0];
+    if (first === undefined) throw new Error("fixture");
+    const pages = Array.from({ length: 25 }, (_, n) => ({
+      ...first,
+      urls: { ...first.urls, regular: first.urls.regular?.replace("_p0_", `_p${n}_`) ?? null },
+    }));
+    const reply = await buildReply(
+      { id: "900000002", page: null },
+      loaderOf({ illust: { ...many, xRestrict: 1, pageCount: 25 }, pages }),
+      { ...adult, ageRestricted: async () => restricted },
+      fetcher,
+    );
+    expect(reply?.files).toHaveLength(10);
+    expect(reply?.continuations).toHaveLength(2);
+    restricted = false;
+    expect(await reply?.continuations[0]?.()).toBeNull();
+    restricted = true;
+    expect(await reply?.continuations[1]?.()).toBeNull();
+  });
+
+  test("画像を出さない返信には、続きを付けない", async () => {
+    const { fetcher, requests } = imagesOf();
+    const reply = await buildReply(
+      { id: "900000002", page: null },
+      loaderOf({ illust: { ...many, xRestrict: 1 }, pages: manyPages }),
+      plain,
+      fetcher,
+    );
+    expect(reply?.continuations).toEqual([]);
+    expect(requests).toEqual([]);
+    const noAttach = await buildReply(
+      { id: "900000002", page: null },
+      loaderOf({ illust: many, pages: manyPages }),
+      { ...plain, canAttach: false },
+      fetcher,
+    );
+    expect(noAttach?.continuations).toEqual([]);
+  });
 });

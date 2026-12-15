@@ -10,6 +10,8 @@ import { PIXIV_ORIGIN } from "./pixiv";
 import { toPximgPath } from "./pximg";
 
 export const MAX_IMAGES = 10;
+// 1 作品で出すページの上限。pixiv の 1 作品のページ数の上限 (200) に合わせ、それを超える一覧が来ても送る通数を区切る。
+export const MAX_PAGES = 200;
 export const TEXT_MAX_CHARS = 4000;
 // 削除のボタンの custom_id。後ろに返信を出させた人 (URL を貼った人か、メニューのコマンドを使った人) の利用者 ID を付け、
 // 押した人がその人かを確認する。
@@ -156,6 +158,8 @@ export interface ReplyInput {
   imagesWithheld: "age" | "permission" | null;
   // 返信を出させた人の利用者 ID。削除のボタンに入れる。
   posterId: string;
+  // この返信と続きの返信を合わせた通数。11 枚目以降は 10 枚ずつ続きの返信で出す。
+  messageCount: number;
 }
 
 function notesLine(input: ReplyInput): string {
@@ -173,6 +177,8 @@ function notesLine(input: ReplyInput): string {
       notes.push(
         `全 ${illust.pageCount} 枚中 ${selection.selectedPage} 枚目${shown === 0 ? " (画像を取得できなかった)" : ""}`,
       );
+    else if (input.messageCount > 1)
+      notes.push(`全 ${illust.pageCount} 枚 (${input.messageCount} 通に分けて表示)`);
     else if (illust.pageCount > shown && shown > 0) {
       const contiguous = !selection.gaps && shown === selection.paths.length;
       notes.push(`全 ${illust.pageCount} 枚 (${contiguous ? "最初の " : ""}${shown} 枚を表示)`);
@@ -231,18 +237,46 @@ export function buildReplyComponents(
       items: input.attachedNames.map((name) => ({ media: { url: `attachment://${name}` } })),
     });
   }
+  return [container, deleteRow(input.posterId)];
+}
+
+function deleteRow(posterId: string): APIMessageTopLevelComponent {
+  return {
+    type: ComponentType.ActionRow,
+    components: [
+      {
+        type: ComponentType.Button,
+        style: ButtonStyle.Secondary,
+        label: "削除",
+        custom_id: `${DELETE_BUTTON_PREFIX}${posterId}`,
+      },
+    ],
+  };
+}
+
+// 11 枚目以降を載せる続きの返信。作品名と何通目かだけを書き、作品の本文は 1 通目に任せる。
+export function buildContinuationComponents(
+  illust: IllustBody,
+  part: number,
+  parts: number,
+  attachedNames: string[],
+  posterId: string,
+): APIMessageTopLevelComponent[] {
+  const url = `${PIXIV_ORIGIN}/artworks/${illust.illustId}`;
   return [
-    container,
     {
-      type: ComponentType.ActionRow,
+      type: ComponentType.Container,
       components: [
         {
-          type: ComponentType.Button,
-          style: ButtonStyle.Secondary,
-          label: "削除",
-          custom_id: `${DELETE_BUTTON_PREFIX}${input.posterId}`,
+          type: ComponentType.TextDisplay,
+          content: `-# [${escapeLinkLabel(illust.illustTitle)}](${url}) の続き (${part}/${parts})`,
+        },
+        {
+          type: ComponentType.MediaGallery,
+          items: attachedNames.map((name) => ({ media: { url: `attachment://${name}` } })),
         },
       ],
     },
+    deleteRow(posterId),
   ];
 }

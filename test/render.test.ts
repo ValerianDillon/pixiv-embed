@@ -6,6 +6,7 @@ import type { Artwork } from "../src/artwork";
 import { parseIllust, parsePages } from "../src/pixiv";
 import type { ReplyInput } from "../src/render";
 import {
+  buildContinuationComponents,
   buildReplyComponents,
   commentToText,
   escapeLinkLabel,
@@ -25,14 +26,25 @@ const MANY_DIR = "img-master/img/2026/12/07/16/44/43";
 function input(
   artwork: Artwork,
   page: number | null = null,
-  options: { attached?: string[]; withheld?: ReplyInput["imagesWithheld"] } = {},
+  options: {
+    attached?: string[];
+    withheld?: ReplyInput["imagesWithheld"];
+    messageCount?: number;
+  } = {},
 ): ReplyInput {
   const selection = selectImages(artwork.illust, artwork.pages, page);
   const withheld = options.withheld ?? null;
   const attached =
     options.attached ??
     (withheld === null ? selection.paths.map((p) => p.slice(p.lastIndexOf("/") + 1)) : []);
-  return { artwork, selection, attachedNames: attached, imagesWithheld: withheld, posterId: "42" };
+  return {
+    artwork,
+    selection,
+    attachedNames: attached,
+    imagesWithheld: withheld,
+    posterId: "42",
+    messageCount: options.messageCount ?? 1,
+  };
 }
 
 const HEAD_TALL =
@@ -257,6 +269,12 @@ describe("replyText", () => {
     );
   });
 
+  test("続きの返信に分けて出す作品は、総数と通数を書く", () => {
+    expect(
+      replyText(input({ illust: many, pages: manyPages }, null, { messageCount: 2 }), false),
+    ).toContain("\n全 14 枚 (2 通に分けて表示)\n\n");
+  });
+
   test("ページ番号を指定すると、何枚目かを書く。画像が無ければそのことも書く", () => {
     expect(replyText(input({ illust: many, pages: manyPages }, 5), false)).toContain(
       "\n全 14 枚中 5 枚目\n\n",
@@ -406,5 +424,48 @@ describe("escapeMarkdown と escapeLinkLabel", () => {
     expect(escapeLinkLabel("[告知 https://example.com/a_b]")).toBe(
       "\\[告知 https://example.com/a\\_b\\]",
     );
+  });
+});
+
+describe("buildContinuationComponents", () => {
+  test("作品名のリンクと何通目かを書き、画像と削除のボタンを付ける", () => {
+    expect(
+      buildContinuationComponents(
+        { ...many, illustTitle: "[a](https://evil.example)" },
+        2,
+        3,
+        ["p10.jpg", "p11.jpg"],
+        "42",
+      ),
+    ).toEqual([
+      {
+        type: ComponentType.Container,
+        components: [
+          {
+            type: ComponentType.TextDisplay,
+            content:
+              "-# [\\[a\\]\\(https://evil.example\\)](https://www.pixiv.net/artworks/900000002) の続き (2/3)",
+          },
+          {
+            type: ComponentType.MediaGallery,
+            items: [
+              { media: { url: "attachment://p10.jpg" } },
+              { media: { url: "attachment://p11.jpg" } },
+            ],
+          },
+        ],
+      },
+      {
+        type: ComponentType.ActionRow,
+        components: [
+          {
+            type: ComponentType.Button,
+            style: ButtonStyle.Secondary,
+            label: "削除",
+            custom_id: "pixiv-embed:delete:42",
+          },
+        ],
+      },
+    ]);
   });
 });

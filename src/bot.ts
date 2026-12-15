@@ -331,10 +331,18 @@ export function createClient(deps: BotDeps): Client {
         // 作品の順に返信が並ぶよう、1 つのメッセージの作品は順に処理する。
         // eslint-disable-next-line no-await-in-loop
         const accepted = await queue.run(async () => {
-          const payload = await buildReply(ref, deps.loader, ctx, fetchImg);
-          if (payload === null) return;
-          await postReply(message, replyOptions(payload));
+          const reply = await buildReply(ref, deps.loader, ctx, fetchImg);
+          if (reply === null) return;
+          await postReply(message, replyOptions(reply));
           sent = true;
+          // 続きは 1 通目と同じ作業の枠の中で順に送る。枠を空けると、続きの画像を抱えた送信が枠の数を超えて積み上がるため。
+          for (const next of reply.continuations) {
+            // eslint-disable-next-line no-await-in-loop
+            const payload = await next();
+            if (payload === null) continue;
+            // eslint-disable-next-line no-await-in-loop
+            await postReply(message, replyOptions(payload));
+          }
         });
         if (!accepted) console.warn(`作品 ${ref.id} に応えない: 待ち行列があふれた`);
       } catch (error) {
