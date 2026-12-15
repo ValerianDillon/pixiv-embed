@@ -379,7 +379,10 @@ export function createClient(deps: BotDeps): Client {
             console.warn(`作品 ${ref.id} に返信しない: 送信の権限が無くなった`);
             return;
           }
-          if (!reply.complete) incomplete = true;
+          // 処理の始めには添付できたのに外された作品は、画像を出さないと決めた返信でも出し切れなかったとする。
+          if (!reply.complete || (perms.has(PermissionFlagsBits.AttachFiles) && !ctx.canAttach)) {
+            incomplete = true;
+          }
           // 1 通目の画像は、送った後に参照を残さない。続きを送るあいだも持ち続けないため。
           await postReply(
             message,
@@ -433,8 +436,9 @@ export function createClient(deps: BotDeps): Client {
       outcome.answered === outcome.found &&
       outcome.incomplete === 0 &&
       !links.hasOtherLinks &&
-      // 処理のあいだに権限が外されうるので、処理の始めの perms ではなく今の権限を見る。
-      // チャンネルを見る権限が無ければ、Discord はほかの権限も無いものとして扱う。
+      // 処理のあいだに外されうるので今の権限も見る。メニューでは interaction の権限のほうが cache より新しいことが
+      // あるので、処理の始めの権限も見る。チャンネルを見る権限が無ければ、Discord はほかの権限も無いものとして扱う。
+      perms.has(PermissionFlagsBits.ManageMessages) &&
       livePerms()?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ManageMessages]) ===
         true
     ) {

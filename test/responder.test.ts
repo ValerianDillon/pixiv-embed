@@ -258,6 +258,51 @@ describe("buildReply", () => {
     expect(requests).toHaveLength(20);
   });
 
+  test("年齢制限のある作品は、2 通目以降の続きの前にもチャンネルの年齢制限を読み直す", async () => {
+    let restricted = true;
+    const { fetcher } = imagesOf();
+    const first = manyPages[0];
+    if (first === undefined) throw new Error("fixture");
+    const pages = Array.from({ length: 30 }, (_, n) => ({
+      ...first,
+      urls: { ...first.urls, regular: first.urls.regular?.replace("_p0_", `_p${n}_`) ?? null },
+    }));
+    const reply = await buildReply(
+      { id: "900000002", page: null },
+      loaderOf({ illust: { ...many, xRestrict: 1, pageCount: 30 }, pages }),
+      { ...adult, ageRestricted: async () => restricted },
+      fetcher,
+    );
+    expect((await nextPart(reply))?.payload.files).toHaveLength(10);
+    restricted = false;
+    expect(await nextPart(reply)).toBeNull();
+  });
+
+  test("画像を 1 枚も取れない続きの後も、残りのページの続きを出す", async () => {
+    const first = manyPages[0];
+    if (first === undefined) throw new Error("fixture");
+    const pages = Array.from({ length: 30 }, (_, n) => ({
+      ...first,
+      urls: { ...first.urls, regular: first.urls.regular?.replace("_p0_", `_p${n}_`) ?? null },
+    }));
+    const fail = pages
+      .slice(10, 20)
+      .map((p) => p.urls.regular?.replace(/^https:\/\/i\.pximg\.net\//, "") ?? "");
+    const { fetcher } = imagesOf(3, fail);
+    const reply = await buildReply(
+      { id: "900000002", page: null },
+      loaderOf({ illust: { ...many, pageCount: 30 }, pages }),
+      plain,
+      fetcher,
+    );
+    const parts = await drain(reply);
+    expect(parts).toHaveLength(2);
+    expect(parts[0]).toBeNull();
+    expect(names(parts[1]?.payload.files)).toEqual(
+      Array.from({ length: 10 }, (_, n) => `900000002_p${n + 20}_master1200.jpg`),
+    );
+  });
+
   test("ページの数で区切らず、201 ページ目以降も続きに載せる", async () => {
     const first = manyPages[0];
     if (first === undefined) throw new Error("fixture");
