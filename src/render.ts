@@ -186,7 +186,7 @@ function notesLine(input: ReplyInput): string {
 }
 
 // 並び (サイト名、作者名、作品名) と文字の大きさは、Discord が pixiv の URL に付ける埋め込みに合わせる。
-// 作者名をリンクにしないのは、markdown のリンクは青で表示され、埋め込みの白い太字の作者名に合わせられないため。
+// 作者名をリンクにしないのは、markdown のリンクは青で表示され、埋め込みの通常の文字色の太字の作者名に合わせられないため。
 function heading(illust: IllustBody): string {
   const url = `${PIXIV_ORIGIN}/artworks/${illust.illustId}`;
   return `-# pixiv\n**${escapeSymbols(illust.userName)}**\n### [${escapeLinkLabel(illust.illustTitle)}](${url})`;
