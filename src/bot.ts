@@ -198,7 +198,7 @@ async function handleDelete(interaction: ButtonInteraction): Promise<void> {
 
 // メッセージを右クリックしたときの「アプリ」のメニューに出すコマンド。bot が自動で応えなかったメッセージ
 // (送信の制限で省いた、bot が入る前に貼られた、bot のメッセージ) にも、利用者が返信を出させられる。
-// サーバの中だけで使える。DM では年齢制限を確かめられないため。
+// サーバの中だけで使える。DM では年齢制限を確認できないため。
 export const EMBED_COMMAND: MessageApplicationCommandData = {
   type: ApplicationCommandType.Message,
   name: "pixiv の埋め込みを出す",
@@ -215,7 +215,7 @@ export interface AnswerOutcome {
   limited: number;
 }
 
-// コマンドを使った人にだけ見える、結果の知らせ。
+// コマンドを使った人にだけ見える、結果の通知。
 export function describeOutcome(outcome: AnswerOutcome): string {
   if (outcome.answered === outcome.found) return `${outcome.answered} 件の作品に返信した。`;
   const lines = [`${outcome.found} 件の作品のうち、${outcome.answered} 件に返信した。`];
@@ -224,7 +224,7 @@ export function describeOutcome(outcome: AnswerOutcome): string {
       `1 人が 1 分に出せる作品は ${USER_LIMIT} 件までなので、${outcome.limited} 件を省いた。`,
     );
   if (outcome.found - outcome.answered - outcome.limited > 0)
-    lines.push("残りは、作品を取れなかったか、返信を送れなかった。");
+    lines.push("残りは、作品を取れなかったか、混み合っていたか、返信を送れなかった。");
   return lines.join("\n");
 }
 
@@ -334,7 +334,10 @@ export function createClient(deps: BotDeps): Client {
 
     // pixiv 自身の埋め込みは 1 枚目を切り抜いて出し、bot の返信と重なる。
     // SUPPRESS_EMBEDS はメッセージのすべての埋め込みを消すので、リンクがすべて bot が応えた作品だったときだけ付ける。
+    // bot と webhook のメッセージ (メニューのコマンドでだけ応える) は、本文のリンクと関係の無い埋め込みを自分で付けうるので消さない。
     if (
+      !message.author.bot &&
+      message.webhookId === null &&
       outcome.answered > 0 &&
       outcome.answered === outcome.found &&
       !links.hasOtherLinks &&
@@ -372,13 +375,15 @@ export function createClient(deps: BotDeps): Client {
     const message = interaction.targetMessage;
     const links = extractLinks(message.content);
     let text: string;
-    // チャンネルを先に見る。discord.js は、cache に無いチャンネル (アーカイブしたスレッドなど) のメッセージをサーバの
-    // ものと見分けられず、inGuild() が false になるので、URL が無いと誤って伝えないため。
+    // チャンネルを先に見る。チャンネルが discord.js の cache に無いと、その種類 (スレッドか、ロックされているか) を
+    // 確認できず、送れるかを決められないので、URL の有無より先に送れないと伝える。
+    // システムのメッセージ (参加の通知など) には返信できない。
     if (
       interaction.channel === null ||
       !interaction.channel.isTextBased() ||
       interaction.channel.isDMBased() ||
       !message.inGuild() ||
+      message.system ||
       !canReply(interaction.channel, interaction.appPermissions)
     ) {
       text = "bot がこのチャンネルに返信を送れない。";
@@ -414,7 +419,8 @@ export function createClient(deps: BotDeps): Client {
   });
   client.once(Events.ClientReady, (ready) => {
     console.log(`Discord に ${ready.user.tag} として接続した`);
-    // 起動のたびに、bot のコマンドの一覧をこの 1 件で置き換える。一覧は Discord の側に残るので、コードから消したコマンドも消える。
+    // 起動のたびに 1 回、bot のコマンドの一覧をこの 1 件で置き換える。一覧は Discord の側に残るので、コードから消したコマンドも消える。
+    // 失敗しても試し直さない。前の起動で登録した一覧が Discord に残り、次の起動でまた置き換える。
     ready.application.commands.set([EMBED_COMMAND]).catch((error: unknown) => {
       console.warn(`メニューのコマンドを登録できない (${errorName(error)})`);
     });

@@ -276,7 +276,7 @@ describe("createClient", () => {
 });
 
 // メッセージのメニューのコマンドの偽物。応答を記録する。
-function commandOf(content: string, channel: unknown, extra: bigint[] = []) {
+function commandOf(content: string, channel: unknown, extra: bigint[] = [], system = false) {
   const replies: unknown[] = [];
   const interaction = {
     commandName: EMBED_COMMAND.name,
@@ -288,7 +288,7 @@ function commandOf(content: string, channel: unknown, extra: bigint[] = []) {
     editReply: async (options: unknown) => {
       replies.push({ edit: options });
     },
-    targetMessage: { content, inGuild: () => true },
+    targetMessage: { content, inGuild: () => true, system },
     channel,
     appPermissions: new PermissionsBitField([
       PermissionFlagsBits.ViewChannel,
@@ -364,6 +364,22 @@ describe("メニューのコマンド", () => {
     });
   });
 
+  test("システムのメッセージには、返信を試みずに送れないと伝える", async () => {
+    const { interaction, replies } = commandOf(
+      "https://www.pixiv.net/artworks/900000001",
+      textChannel,
+      [PermissionFlagsBits.SendMessages],
+      true,
+    );
+    await run(interaction);
+    expect(replies.at(-1)).toEqual({
+      edit: {
+        content: "bot がこのチャンネルに返信を送れない。",
+        allowedMentions: { parse: [], repliedUser: false },
+      },
+    });
+  });
+
   test("bot が送れないチャンネルでは、返信を試みずに使った人にだけそう伝える", async () => {
     // 偽物の権限には送信の権限が無い。
     const { interaction, replies } = commandOf(
@@ -387,7 +403,7 @@ describe("describeOutcome", () => {
 
   test("返信しなかった作品があれば、回数の制限とそれ以外の理由を分けて伝える", () => {
     expect(describeOutcome({ found: 3, answered: 1, limited: 1 })).toBe(
-      "3 件の作品のうち、1 件に返信した。\n1 人が 1 分に出せる作品は 10 件までなので、1 件を省いた。\n残りは、作品を取れなかったか、返信を送れなかった。",
+      "3 件の作品のうち、1 件に返信した。\n1 人が 1 分に出せる作品は 10 件までなので、1 件を省いた。\n残りは、作品を取れなかったか、混み合っていたか、返信を送れなかった。",
     );
     expect(describeOutcome({ found: 2, answered: 0, limited: 2 })).toBe(
       "2 件の作品のうち、0 件に返信した。\n1 人が 1 分に出せる作品は 10 件までなので、2 件を省いた。",
