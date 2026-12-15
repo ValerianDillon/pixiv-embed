@@ -196,8 +196,8 @@ export interface BotDeps {
 
 export function createClient(deps: BotDeps): Client {
   const client = new Client({
-    // 接続のあとに ClientUser#setActivity で設定すると、Gateway に接続し直したときの IDENTIFY に載らず、表示が消える。
-    // ClientOptions に置くと、discord.js が接続のたびに IDENTIFY に載せる。
+    // 接続のあとに ClientUser#setActivity で設定すると、接続し直して新しいセッションを始めたときの IDENTIFY に載らず、表示が消える。
+    // ClientOptions に置くと、discord.js が新しいセッションを始めるたびに IDENTIFY に載せる。
     ...(deps.version
       ? { presence: { activities: [{ name: deps.version, type: ActivityType.Watching }] } }
       : {}),
