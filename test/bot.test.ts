@@ -398,20 +398,28 @@ describe("メニューのコマンド", () => {
 
 describe("describeOutcome", () => {
   test("すべての作品に返信したら、何も知らせない", () => {
-    expect(describeOutcome({ found: 2, answered: 2, limited: 0, omitted: 0 })).toBeNull();
+    expect(
+      describeOutcome({ found: 2, answered: 2, limited: 0, omitted: 0, incomplete: 0 }),
+    ).toBeNull();
   });
 
   test("1 つのメッセージで応える数を超えた作品があれば、すべてに返信しても省いた数を伝える", () => {
-    expect(describeOutcome({ found: 3, answered: 3, limited: 0, omitted: 2 })).toBe(
+    expect(describeOutcome({ found: 3, answered: 3, limited: 0, omitted: 2, incomplete: 0 })).toBe(
       "5 件の作品のうち、3 件に返信した。\n1 つのメッセージで応えるのは最初の 3 作品までなので、2 件を省いた。",
     );
   });
 
+  test("続きの返信を出し切れなかった作品があれば、すべてに返信してもその数を伝える", () => {
+    expect(describeOutcome({ found: 2, answered: 2, limited: 0, omitted: 0, incomplete: 1 })).toBe(
+      "2 件の作品のうち、2 件に返信した。\n1 件の作品は、すべてのページを出せなかった。",
+    );
+  });
+
   test("返信しなかった作品があれば、回数の制限とそれ以外の理由を分けて伝える", () => {
-    expect(describeOutcome({ found: 3, answered: 1, limited: 1, omitted: 0 })).toBe(
+    expect(describeOutcome({ found: 3, answered: 1, limited: 1, omitted: 0, incomplete: 0 })).toBe(
       "3 件の作品のうち、1 件に返信した。\n1 人が 1 分に出せる作品は 10 件までなので、1 件を省いた。\n残りは、作品を取れなかったか、混み合っていたか、返信を送れなかった。",
     );
-    expect(describeOutcome({ found: 2, answered: 0, limited: 2, omitted: 0 })).toBe(
+    expect(describeOutcome({ found: 2, answered: 0, limited: 2, omitted: 0, incomplete: 0 })).toBe(
       "2 件の作品のうち、0 件に返信した。\n1 人が 1 分に出せる作品は 10 件までなので、2 件を省いた。",
     );
   });

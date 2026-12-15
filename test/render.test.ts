@@ -29,7 +29,7 @@ function input(
   options: {
     attached?: string[];
     withheld?: ReplyInput["imagesWithheld"];
-    messageCount?: number;
+    continued?: boolean;
   } = {},
 ): ReplyInput {
   const selection = selectImages(artwork.illust, artwork.pages, page);
@@ -43,7 +43,7 @@ function input(
     attachedNames: attached,
     imagesWithheld: withheld,
     posterId: "42",
-    messageCount: options.messageCount ?? 1,
+    continued: options.continued ?? false,
   };
 }
 
@@ -269,10 +269,10 @@ describe("replyText", () => {
     );
   });
 
-  test("続きの返信に分けて出す作品は、総数と通数を書く", () => {
+  test("続きの返信に分けて出す作品は、総数と、11 枚目以降が続きの返信にあることを書く", () => {
     expect(
-      replyText(input({ illust: many, pages: manyPages }, null, { messageCount: 2 }), false),
-    ).toContain("\n全 14 枚 (2 通に分けて表示)\n\n");
+      replyText(input({ illust: many, pages: manyPages }, null, { continued: true }), false),
+    ).toContain("\n全 14 枚 (11 枚目以降は続きの返信で表示)\n\n");
   });
 
   test("ページ番号を指定すると、何枚目かを書く。画像が無ければそのことも書く", () => {
@@ -428,12 +428,10 @@ describe("escapeMarkdown と escapeLinkLabel", () => {
 });
 
 describe("buildContinuationComponents", () => {
-  test("作品名のリンクと何通目かを書き、画像と削除のボタンを付ける", () => {
+  test("作品名のリンクを書き、画像と削除のボタンを付ける", () => {
     expect(
       buildContinuationComponents(
         { ...many, illustTitle: "[a](https://evil.example)" },
-        2,
-        3,
         ["p10.jpg", "p11.jpg"],
         "42",
       ),
@@ -444,7 +442,7 @@ describe("buildContinuationComponents", () => {
           {
             type: ComponentType.TextDisplay,
             content:
-              "-# [\\[a\\]\\(https://evil.example\\)](https://www.pixiv.net/artworks/900000002) の続き (2/3)",
+              "-# [\\[a\\]\\(https://evil.example\\)](https://www.pixiv.net/artworks/900000002) の続き",
           },
           {
             type: ComponentType.MediaGallery,

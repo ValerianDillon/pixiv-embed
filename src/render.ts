@@ -10,7 +10,7 @@ import { PIXIV_ORIGIN } from "./pixiv";
 import { toPximgPath } from "./pximg";
 
 export const MAX_IMAGES = 10;
-// 1 作品で出すページの上限。pixiv の 1 作品のページ数の上限 (200) に合わせ、それを超える一覧が来ても送る通数を区切る。
+// 1 作品で出すページの上限。どんな一覧が来ても、1 作品に送る返信を 20 通までに区切る。
 export const MAX_PAGES = 200;
 export const TEXT_MAX_CHARS = 4000;
 // 削除のボタンの custom_id。後ろに返信を出させた人 (URL を貼った人か、メニューのコマンドを使った人) の利用者 ID を付け、
@@ -158,8 +158,8 @@ export interface ReplyInput {
   imagesWithheld: "age" | "permission" | null;
   // 返信を出させた人の利用者 ID。削除のボタンに入れる。
   posterId: string;
-  // この返信と続きの返信を合わせた通数。11 枚目以降は 10 枚ずつ続きの返信で出す。
-  messageCount: number;
+  // 11 枚目以降を続きの返信で出すか。続きは 10 枚ずつ送り、取れなかった続きは送らないので、通数は書かない。
+  continued: boolean;
 }
 
 function notesLine(input: ReplyInput): string {
@@ -177,8 +177,8 @@ function notesLine(input: ReplyInput): string {
       notes.push(
         `全 ${illust.pageCount} 枚中 ${selection.selectedPage} 枚目${shown === 0 ? " (画像を取得できなかった)" : ""}`,
       );
-    else if (input.messageCount > 1)
-      notes.push(`全 ${illust.pageCount} 枚 (${input.messageCount} 通に分けて表示)`);
+    else if (input.continued)
+      notes.push(`全 ${illust.pageCount} 枚 (11 枚目以降は続きの返信で表示)`);
     else if (illust.pageCount > shown && shown > 0) {
       const contiguous = !selection.gaps && shown === selection.paths.length;
       notes.push(`全 ${illust.pageCount} 枚 (${contiguous ? "最初の " : ""}${shown} 枚を表示)`);
@@ -254,11 +254,9 @@ function deleteRow(posterId: string): APIMessageTopLevelComponent {
   };
 }
 
-// 11 枚目以降を載せる続きの返信。作品名と何通目かだけを書き、作品の本文は 1 通目に任せる。
+// 11 枚目以降を載せる続きの返信。作品名だけを書き、作品の本文は 1 通目に任せる。
 export function buildContinuationComponents(
   illust: IllustBody,
-  part: number,
-  parts: number,
   attachedNames: string[],
   posterId: string,
 ): APIMessageTopLevelComponent[] {
@@ -269,7 +267,7 @@ export function buildContinuationComponents(
       components: [
         {
           type: ComponentType.TextDisplay,
-          content: `-# [${escapeLinkLabel(illust.illustTitle)}](${url}) の続き (${part}/${parts})`,
+          content: `-# [${escapeLinkLabel(illust.illustTitle)}](${url}) の続き`,
         },
         {
           type: ComponentType.MediaGallery,

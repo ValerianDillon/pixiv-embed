@@ -215,12 +215,15 @@ export interface AnswerOutcome {
   limited: number;
   // 1 つのメッセージで応える数を超えて、found に入れなかった作品の数。
   omitted: number;
+  // 1 通目は送ったが、続きの返信を出し切れなかった作品の数 (answered に含む)。
+  incomplete: number;
 }
 
 // コマンドを使った人にだけ見える、結果の通知。
 // メッセージのすべての作品に返信したときは null を返し、何も伝えない。返信そのものが結果を示すため。
 export function describeOutcome(outcome: AnswerOutcome): string | null {
-  if (outcome.answered === outcome.found && outcome.omitted === 0) return null;
+  if (outcome.answered === outcome.found && outcome.omitted === 0 && outcome.incomplete === 0)
+    return null;
   const total = outcome.found + outcome.omitted;
   const lines = [`${total} 件の作品のうち、${outcome.answered} 件に返信した。`];
   if (outcome.omitted > 0)
@@ -231,6 +234,8 @@ export function describeOutcome(outcome: AnswerOutcome): string | null {
     lines.push(
       `1 人が 1 分に出せる作品は ${USER_LIMIT} 件までなので、${outcome.limited} 件を省いた。`,
     );
+  if (outcome.incomplete > 0)
+    lines.push(`${outcome.incomplete} 件の作品は、すべてのページを出せなかった。`);
   if (outcome.found - outcome.answered - outcome.limited > 0)
     lines.push("残りは、作品を取れなかったか、混み合っていたか、返信を送れなかった。");
   return lines.join("\n");
@@ -320,6 +325,18 @@ export function createClient(deps: BotDeps): Client {
       answered: 0,
       limited: 0,
       omitted: links.omitted,
+      incomplete: 0,
+    };
+    // 続きを送る前に、送信と添付の権限を discord.js の cache から求め直す。送れなくなったチャンネルに送信を試みないため。
+    // 続きは必ず画像を添付するので、添付の権限も要る。
+    const stillCanReply = (): boolean => {
+      const me = client.user;
+      const live = me === null ? null : message.channel.permissionsFor(me);
+      return (
+        live !== null &&
+        canReply(message.channel, live) &&
+        live.has(PermissionFlagsBits.AttachFiles)
+      );
     };
     for (const ref of links.artworks) {
       if (!rate.take(requesterId)) {
@@ -327,29 +344,46 @@ export function createClient(deps: BotDeps): Client {
         continue;
       }
       let sent = false;
+      let incomplete = false;
       try {
         // 作品の順に返信が並ぶよう、1 つのメッセージの作品は順に処理する。
         // eslint-disable-next-line no-await-in-loop
         const accepted = await queue.run(async () => {
           const reply = await buildReply(ref, deps.loader, ctx, fetchImg);
           if (reply === null) return;
-          await postReply(message, replyOptions(reply));
+          const { continuations } = reply;
+          // 1 通目の画像は、送った後に参照を残さない。続きを送るあいだも持ち続けないため。
+          await postReply(
+            message,
+            replyOptions({ components: reply.components, files: reply.files.splice(0) }),
+          );
           sent = true;
           // 続きは 1 通目と同じ作業の枠の中で順に送る。枠を空けると、続きの画像を抱えた送信が枠の数を超えて積み上がるため。
-          for (const next of reply.continuations) {
+          for (const next of continuations) {
+            if (!stillCanReply()) {
+              incomplete = true;
+              break;
+            }
             // eslint-disable-next-line no-await-in-loop
             const payload = await next();
-            if (payload === null) continue;
+            if (payload === null) {
+              incomplete = true;
+              continue;
+            }
             // eslint-disable-next-line no-await-in-loop
             await postReply(message, replyOptions(payload));
           }
         });
         if (!accepted) console.warn(`作品 ${ref.id} に応えない: 待ち行列があふれた`);
       } catch (error) {
-        // 1 作品の失敗で、同じメッセージの残りの作品を諦めない。
-        console.warn(`作品 ${ref.id} に返信できない (${errorName(error)})`);
+        // 1 作品の失敗で、同じメッセージの残りの作品を諦めない。続きの送信の失敗では、残りの続きを送らない。
+        if (sent) incomplete = true;
+        console.warn(
+          `作品 ${ref.id} に${sent ? "続きの返信を送れない" : "返信できない"} (${errorName(error)})`,
+        );
       } finally {
         if (sent) outcome.answered += 1;
+        if (sent && incomplete) outcome.incomplete += 1;
       }
     }
 
@@ -361,6 +395,7 @@ export function createClient(deps: BotDeps): Client {
       message.webhookId === null &&
       outcome.answered > 0 &&
       outcome.answered === outcome.found &&
+      outcome.incomplete === 0 &&
       !links.hasOtherLinks &&
       perms.has(PermissionFlagsBits.ManageMessages)
     ) {

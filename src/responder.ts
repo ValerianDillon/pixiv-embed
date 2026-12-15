@@ -37,7 +37,7 @@ export interface ReplyPayload {
 }
 
 export interface Reply extends ReplyPayload {
-  // 11 枚目以降を 10 枚ずつ載せる続きの返信。順に呼び、null が返ったものは送らない。
+  // 11 枚目以降を 10 枚ずつ載せる続きの返信。順に呼び、null が返ったもの (画像を取れなかった、止めた) は送らない。
   // 呼んだときに画像を取るので、メモリに置く画像は 1 通分にとどまる。
   continuations: (() => Promise<ReplyPayload | null>)[];
 }
@@ -59,12 +59,12 @@ export async function buildReply(
   const artwork = await loader.load(ref.id);
   if (artwork === null) return null;
   const adult = await ctx.ageRestricted();
-  const reply = await compose(ref, artwork, ctx, adult, fetchImg);
+  const reply = await compose(ref, artwork, loader, ctx, adult, fetchImg);
   // 画像を取るあいだ (最大で数十秒) にチャンネルの年齢制限が外されたら、年齢制限の無いチャンネルとして組み直す。
   // この確認から Discord が受け付けるまで (discord.js の送信の順番待ちと 429 の後の送り直しを含む) に外された場合は防げない。
   // Discord の API には、チャンネルの状態を条件にした送信が無いため。
   if (adult && !showsFullContent(artwork.illust, false) && !(await ctx.ageRestricted())) {
-    return compose(ref, artwork, ctx, false, fetchImg);
+    return compose(ref, artwork, loader, ctx, false, fetchImg);
   }
   return reply;
 }
@@ -72,6 +72,7 @@ export async function buildReply(
 async function compose(
   ref: ArtworkRef,
   artwork: Artwork,
+  loader: ArtworkLoader,
   ctx: ChannelContext,
   adult: boolean,
   fetchImg: ImageFetcher,
@@ -93,24 +94,29 @@ async function compose(
     attachedNames: files.map((f) => f.name),
     imagesWithheld,
     posterId: ctx.posterId,
-    messageCount: imagesWithheld === null ? Math.max(batches.length, 1) : 1,
+    continued: imagesWithheld === null && batches.length > 1,
   };
   const rest = imagesWithheld === null ? batches.slice(1) : [];
-  // 年齢制限のある作品は、続きを送る前にもチャンネルの年齢制限を読み直し、外されていたらそこで止める。
+  // 続きは送るまでに時間がかかりうるので、続きごとに作品情報を読み直し (保存にあれば pixiv を呼ばない)、年齢区分が
+  // 変わったか作品を取れなくなったら止める。年齢制限のある作品は、チャンネルの年齢制限も読み直し、外されていたら止める。
+  // 一度止めたら、以後の続きも出さない。
   let stopped = false;
-  const continuations = rest.map((paths, index) => async (): Promise<ReplyPayload | null> => {
+  const continuations = rest.map((paths) => async (): Promise<ReplyPayload | null> => {
     if (stopped) return null;
-    const batch = await fetchBatch(paths, artwork, fetchImg);
-    if (!showsFullContent(artwork.illust, false) && !(await ctx.ageRestricted())) {
+    const current = await loader.load(ref.id);
+    if (current === null || current.illust.xRestrict !== artwork.illust.xRestrict) {
+      stopped = true;
+      return null;
+    }
+    const batch = await fetchBatch(paths, current, fetchImg);
+    if (!showsFullContent(current.illust, false) && !(await ctx.ageRestricted())) {
       stopped = true;
       return null;
     }
     if (batch.length === 0) return null;
     return {
       components: buildContinuationComponents(
-        artwork.illust,
-        index + 2,
-        batches.length,
+        current.illust,
         batch.map((f) => f.name),
         ctx.posterId,
       ),

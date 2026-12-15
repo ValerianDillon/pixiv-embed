@@ -187,14 +187,14 @@ describe("buildReply", () => {
       fetcher,
     );
     expect(reply?.files).toHaveLength(10);
-    expect(JSON.stringify(reply?.components)).toContain("全 14 枚 (2 通に分けて表示)");
+    expect(JSON.stringify(reply?.components)).toContain("全 14 枚 (11 枚目以降は続きの返信で表示)");
     expect(reply?.continuations).toHaveLength(1);
     expect(requests).toHaveLength(10);
     const next = await reply?.continuations[0]?.();
     expect(names(next?.files)).toEqual(
       [10, 11, 12, 13].map((n) => `900000002_p${n}_master1200.jpg`),
     );
-    expect(JSON.stringify(next?.components)).toContain("の続き (2/2)");
+    expect(JSON.stringify(next?.components)).toContain("の続き");
   });
 
   test("年齢制限のある作品の続きは、送る前にチャンネルの年齢制限が外されていれば出さず、以後も出さない", async () => {
@@ -219,6 +219,32 @@ describe("buildReply", () => {
     expect(await reply?.continuations[0]?.()).toBeNull();
     restricted = true;
     expect(await reply?.continuations[1]?.()).toBeNull();
+  });
+
+  test("続きを送る前に作品を読み直し、取れなくなったか年齢区分が変わったら、以後の続きも出さない", async () => {
+    // 25 ページの作品にして、続きを 2 通にする。
+    const first = manyPages[0];
+    if (first === undefined) throw new Error("fixture");
+    const pages = Array.from({ length: 25 }, (_, n) => ({
+      ...first,
+      urls: { ...first.urls, regular: first.urls.regular?.replace("_p0_", `_p${n}_`) ?? null },
+    }));
+    const base = { illust: { ...many, pageCount: 25 }, pages };
+    for (const later of [null, { ...base, illust: { ...base.illust, xRestrict: 1 } }]) {
+      let current: Artwork | null = base;
+      const loader: ArtworkLoader = { load: async () => current };
+      const { fetcher, requests } = imagesOf();
+      // eslint-disable-next-line no-await-in-loop
+      const reply = await buildReply({ id: "900000002", page: null }, loader, plain, fetcher);
+      expect(reply?.continuations).toHaveLength(2);
+      current = later;
+      // eslint-disable-next-line no-await-in-loop
+      expect(await reply?.continuations[0]?.()).toBeNull();
+      current = base;
+      // eslint-disable-next-line no-await-in-loop
+      expect(await reply?.continuations[1]?.()).toBeNull();
+      expect(requests).toHaveLength(10);
+    }
   });
 
   test("画像を出さない返信には、続きを付けない", async () => {
