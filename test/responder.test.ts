@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import type { Artwork, ArtworkLoader } from "../src/artwork";
 import type { FetchedImage } from "../src/pximg";
-import type { ChannelContext, ImageFetcher } from "../src/responder";
+import type { ChannelContext, ImageFetcher, Reply } from "../src/responder";
 import { buildReply } from "../src/responder";
 import { fixtures } from "./helpers";
 
@@ -26,6 +26,22 @@ function imagesOf(size = 3, fail: string[] = []) {
 const plain: ChannelContext = { ageRestricted: async () => false, canAttach: true, posterId: "42" };
 const adult: ChannelContext = { ageRestricted: async () => true, canAttach: true, posterId: "42" };
 const names = (files: FetchedImage[] | undefined) => files?.map((f) => f.name);
+
+// 次の続きを求める。続きが無ければ undefined、送らない続きなら null。
+async function nextPart(reply: Reply | null | undefined) {
+  const step = await reply?.nextContinuation();
+  return step === undefined || step.done ? undefined : step.part;
+}
+
+// 続きを最後まで求める。
+async function drain(reply: Reply | null | undefined) {
+  const parts = [];
+  while (reply?.hasMoreContinuations() === true) {
+    // eslint-disable-next-line no-await-in-loop
+    parts.push(await nextPart(reply));
+  }
+  return parts;
+}
 
 describe("buildReply", () => {
   test("全年齢の作品は、どのチャンネルでも画像を添付する", async () => {
@@ -143,39 +159,32 @@ describe("buildReply", () => {
     expect(reply?.files).toHaveLength(2);
   });
 
-  test("1 枚の上限と送信の全体の上限を、残りの容量に合わせて渡し、使い切ったら取りに行かない", async () => {
+  test("1 枚の上限を渡し、1 通の合計の上限に入らない画像は次の返信に回す", async () => {
     const MiB = 1024 * 1024;
-    // 7 MiB の画像は 3 枚で 21 MiB。4 枚目は残りの 3 MiB を上限に渡されて省かれ、残りが 7 MiB に満たないので以降も省かれる。
+    // 7 MiB の画像は 3 枚で 21 MiB。4 枚目は 1 通の 24 MiB に入らないので、続きの最初に回す。
     const seven = imagesOf(7 * MiB);
-    const partial = await buildReply(
+    const reply = await buildReply(
       { id: "900000002", page: null },
       loaderOf({ illust: many, pages: manyPages }),
       plain,
       seven.fetcher,
     );
-    expect(partial?.files).toHaveLength(3);
-    expect(seven.requests.map((r) => r.maxBytes)).toEqual([
-      8 * MiB,
-      8 * MiB,
-      8 * MiB,
-      3 * MiB,
-      3 * MiB,
-      3 * MiB,
-      3 * MiB,
-      3 * MiB,
-      3 * MiB,
-      3 * MiB,
-    ]);
-    // 8 MiB の画像は 3 枚で 24 MiB の上限を使い切るので、4 枚目からは取りに行かない。
-    const eight = imagesOf(8 * MiB);
-    const full = await buildReply(
-      { id: "900000002", page: null },
-      loaderOf({ illust: many, pages: manyPages }),
-      plain,
-      eight.fetcher,
+    expect(names(reply?.files)).toEqual([0, 1, 2].map((n) => `900000002_p${n}_master1200.jpg`));
+    expect(seven.requests.map((r) => r.maxBytes)).toEqual([8 * MiB, 8 * MiB, 8 * MiB, 8 * MiB]);
+    expect(reply?.complete).toBe(true);
+    expect(JSON.stringify(reply?.components)).toContain("全 14 枚 (続きは別の返信で表示)");
+    const parts = await drain(reply);
+    expect(parts.map((part) => names(part?.payload.files))).toEqual(
+      [
+        [3, 4, 5],
+        [6, 7, 8],
+        [9, 10, 11],
+        [12, 13],
+      ].map((group) => group.map((n) => `900000002_p${n}_master1200.jpg`)),
     );
-    expect(full?.files).toHaveLength(3);
-    expect(eight.requests).toHaveLength(3);
+    expect(parts.every((part) => part?.complete === true)).toBe(true);
+    // 1 通に入らない画像は 1 回だけ取る。
+    expect(seven.requests).toHaveLength(14);
   });
 
   test("11 枚目以降は、続きの返信に 10 枚ずつ載せ、呼んだときに取る", async () => {
@@ -188,9 +197,9 @@ describe("buildReply", () => {
     );
     expect(reply?.files).toHaveLength(10);
     expect(JSON.stringify(reply?.components)).toContain("全 14 枚 (続きは別の返信で表示)");
-    expect(reply?.continuations).toHaveLength(1);
+    expect(reply?.hasMoreContinuations()).toBe(true);
     expect(requests).toHaveLength(10);
-    const next = await reply?.continuations[0]?.();
+    const next = await nextPart(reply);
     expect(next?.complete).toBe(true);
     expect(names(next?.payload.files)).toEqual(
       [10, 11, 12, 13].map((n) => `900000002_p${n}_master1200.jpg`),
@@ -215,11 +224,12 @@ describe("buildReply", () => {
       fetcher,
     );
     expect(reply?.files).toHaveLength(10);
-    expect(reply?.continuations).toHaveLength(2);
+    expect(reply?.hasMoreContinuations()).toBe(true);
     restricted = false;
-    expect(await reply?.continuations[0]?.()).toBeNull();
+    expect(await nextPart(reply)).toBeNull();
     restricted = true;
-    expect(await reply?.continuations[1]?.()).toBeNull();
+    expect(reply?.hasMoreContinuations()).toBe(false);
+    expect((await reply?.nextContinuation())?.done).toBe(true);
   });
 
   test("ページの数で区切らず、201 ページ目以降も続きに載せる", async () => {
@@ -236,8 +246,10 @@ describe("buildReply", () => {
       plain,
       fetcher,
     );
-    expect(reply?.continuations).toHaveLength(20);
-    const last = await reply?.continuations[19]?.();
+    const parts = await drain(reply);
+    expect(parts).toHaveLength(20);
+    expect(parts[0]?.payload.files).toHaveLength(10);
+    const last = parts[19];
     expect(names(last?.payload.files)).toEqual(
       [200, 201, 202, 203, 204].map((n) => `900000002_p${n}_master1200.jpg`),
     );
@@ -253,7 +265,7 @@ describe("buildReply", () => {
       plain,
       fetcher,
     );
-    const next = await reply?.continuations[0]?.();
+    const next = await nextPart(reply);
     expect(next?.complete).toBe(false);
     expect(names(next?.payload.files)).toEqual(
       [10, 12, 13].map((n) => `900000002_p${n}_master1200.jpg`),
@@ -270,7 +282,7 @@ describe("buildReply", () => {
     };
     const { fetcher } = imagesOf();
     const reply = await buildReply({ id: "900000002", page: null }, loader, plain, fetcher);
-    const next = await reply?.continuations[0]?.();
+    const next = await nextPart(reply);
     expect(loads).toBe(1);
     expect(next?.complete).toBe(true);
   });
@@ -285,7 +297,8 @@ describe("buildReply", () => {
       plain,
       fetcher,
     );
-    expect(partial?.files).toHaveLength(9);
+    // 取れなかった 1 枚目の代わりに 11 枚目までを詰める。
+    expect(partial?.files).toHaveLength(10);
     expect(partial?.complete).toBe(false);
     const holes = manyPages.map((p, i) => (i === 12 ? { ...p, urls: { regular: null } } : p));
     const ok = imagesOf();
@@ -355,7 +368,7 @@ describe("buildReply", () => {
       fetcher,
     );
     expect(reply?.files).toHaveLength(10);
-    expect(await reply?.continuations[0]?.()).toBeNull();
+    expect(await nextPart(reply)).toBeNull();
     expect(inner.requests.map((r) => r.path)).toContain(
       "img-master/img/2026/12/07/16/44/43/900000002_p13_master1200.jpg",
     );
@@ -369,7 +382,7 @@ describe("buildReply", () => {
       adult,
       fetcher,
     );
-    const next = await reply?.continuations[0]?.();
+    const next = await nextPart(reply);
     expect(names(next?.payload.files)).toEqual(
       [10, 11, 12, 13].map((n) => `900000002_p${n}_master1200.jpg`),
     );
@@ -383,7 +396,7 @@ describe("buildReply", () => {
       plain,
       fetcher,
     );
-    expect(reply?.continuations).toEqual([]);
+    expect(reply?.hasMoreContinuations()).toBe(false);
     expect(requests).toEqual([]);
     const noAttach = await buildReply(
       { id: "900000002", page: null },
@@ -391,6 +404,6 @@ describe("buildReply", () => {
       { ...plain, canAttach: false },
       fetcher,
     );
-    expect(noAttach?.continuations).toEqual([]);
+    expect(noAttach?.hasMoreContinuations()).toBe(false);
   });
 });

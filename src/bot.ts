@@ -328,13 +328,7 @@ export function createClient(deps: BotDeps): Client {
     message: Message<true>,
     links: ExtractedLinks,
     requesterId: string,
-    perms: Readonly<PermissionsBitField>,
   ): Promise<AnswerOutcome> {
-    const ctx = {
-      ageRestricted: () => fetchAgeRestricted(client.rest, message.channelId),
-      canAttach: perms.has(PermissionFlagsBits.AttachFiles),
-      posterId: requesterId,
-    };
     const outcome: AnswerOutcome = {
       found: links.artworks.length,
       answered: 0,
@@ -345,9 +339,11 @@ export function createClient(deps: BotDeps): Client {
     // 送るたびに、送信 (画像を載せるなら添付も) の権限を discord.js の cache から求め直す。
     // 作品を順に処理し、ページの多い作品は続きを送るのに時間がかかるので、処理の始めの権限は古くなりうる。
     // 送れなくなったチャンネルに送信を試みないため。
+    // チャンネルが cache から消えると message.channel は null になる。
     const livePerms = (): Readonly<PermissionsBitField> | null => {
       const me = client.user;
-      return me === null ? null : message.channel.permissionsFor(me);
+      const channel = message.channel as GuildTextBasedChannel | null;
+      return me === null || channel === null ? null : channel.permissionsFor(me);
     };
     const canSendNow = (withFiles: boolean): boolean => {
       const live = livePerms();
@@ -368,9 +364,14 @@ export function createClient(deps: BotDeps): Client {
         // 作品の順に返信が並ぶよう、1 つのメッセージの作品は順に処理する。
         // eslint-disable-next-line no-await-in-loop
         const accepted = await queue.run(async () => {
+          // 添付の権限も作品ごとに今の値を読む。前の作品の続きを送るあいだに変わりうるため。
+          const ctx = {
+            ageRestricted: () => fetchAgeRestricted(client.rest, message.channelId),
+            canAttach: livePerms()?.has(PermissionFlagsBits.AttachFiles) === true,
+            posterId: requesterId,
+          };
           const reply = await buildReply(ref, deps.loader, ctx, fetchImg);
           if (reply === null) return;
-          const { continuations } = reply;
           if (!canSendNow(reply.files.length > 0)) {
             console.warn(`作品 ${ref.id} に返信しない: 送信の権限が無くなった`);
             return;
@@ -384,13 +385,15 @@ export function createClient(deps: BotDeps): Client {
           sent = true;
           // 続きは 1 通目と同じ作業の枠の中で順に送る。枠を空けると、続きの画像を抱えた送信が枠の数を超えて積み上がるため。
           // 権限は、画像を取る前 (取っても送れないなら取らない) と、取った後の送る直前の両方で確認する。
-          for (const next of continuations) {
+          while (reply.hasMoreContinuations()) {
             if (!canSendNow(true)) {
               incomplete = true;
               break;
             }
             // eslint-disable-next-line no-await-in-loop
-            const part = await next();
+            const step = await reply.nextContinuation();
+            if (step.done) break;
+            const { part } = step;
             if (part === null) {
               incomplete = true;
               continue;
@@ -428,7 +431,9 @@ export function createClient(deps: BotDeps): Client {
       outcome.incomplete === 0 &&
       !links.hasOtherLinks &&
       // 処理のあいだに権限が外されうるので、処理の始めの perms ではなく今の権限を見る。
-      livePerms()?.has(PermissionFlagsBits.ManageMessages) === true
+      // チャンネルを見る権限が無ければ、Discord はほかの権限も無いものとして扱う。
+      livePerms()?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ManageMessages]) ===
+        true
     ) {
       try {
         await message.suppressEmbeds(true);
@@ -449,7 +454,7 @@ export function createClient(deps: BotDeps): Client {
     if (me === null) return;
     const perms = message.channel.permissionsFor(me);
     if (perms === null || !canReply(message.channel, perms)) return;
-    await answer(message, links, message.author.id, perms);
+    await answer(message, links, message.author.id);
   }
 
   // メニューのコマンド。自動の返信と違い、bot と webhook のメッセージにも応える。使った人が選んだメッセージだからである。
@@ -478,9 +483,7 @@ export function createClient(deps: BotDeps): Client {
     } else if (links.artworks.length === 0) {
       text = "このメッセージには、応えられる pixiv の作品の URL が無い。";
     } else {
-      text = describeOutcome(
-        await answer(message, links, interaction.user.id, interaction.appPermissions),
-      );
+      text = describeOutcome(await answer(message, links, interaction.user.id));
     }
     // コマンドには 3 秒以内に応答が要るので「考え中」は返したが、知らせることが無ければ、それを消して何も残さない。
     if (text === null) await interaction.deleteReply();

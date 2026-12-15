@@ -41,12 +41,17 @@ export interface ContinuationPart {
   complete: boolean;
 }
 
+// 続きを 1 通ずつ求めた結果。part が null なら、その続きは送らない (画像を 1 枚も取れなかったか、止めた)。
+export type ContinuationStep = { done: true } | { done: false; part: ContinuationPart | null };
+
 export interface Reply extends ReplyPayload {
   // 1 通目に載せるはずの画像をすべて取れたか。年齢制限や添付の権限で画像を出さないと決めた返信は true とする。
   complete: boolean;
-  // 10 枚を超える分を 10 枚ずつ載せる続きの返信。順に呼び、null が返ったもの (画像を 1 枚も取れなかった、止めた) は送らない。
-  // 呼んだときに画像を取るので、メモリに置く画像は 1 通分にとどまる。
-  continuations: (() => Promise<ContinuationPart | null>)[];
+  // 10 枚か 1 通の容量の上限を超える分を載せる続きの返信を、1 通ずつ求める。done が返るまで順に呼ぶ。
+  // 呼んだときに画像を取るので、メモリに置く画像は 1 通分と、次の返信に繰り越す 1 枚にとどまる。
+  nextContinuation: () => Promise<ContinuationStep>;
+  // まだ続きがあるか。続きの画像を取る前に送信の権限を確認するために使う。
+  hasMoreContinuations: () => boolean;
 }
 
 // artwork は、その画像を出す返信に使う作品情報である。取得そのものには使わない (src/imageCache.ts)。
@@ -90,73 +95,106 @@ async function compose(
   if (!showsFullContent(artwork.illust, adult)) imagesWithheld = "age";
   else if (!ctx.canAttach) imagesWithheld = "permission";
 
-  const batches: string[][] = [];
-  for (let i = 0; i < selection.paths.length; i += MAX_IMAGES) {
-    batches.push(selection.paths.slice(i, i + MAX_IMAGES));
-  }
-  const files =
-    imagesWithheld === null ? await fetchBatch(batches[0] ?? [], artwork, fetchImg) : [];
+  const packer = imagePacker(imagesWithheld === null ? selection.paths : [], artwork, fetchImg);
+  const first = await packer.next();
   const input: ReplyInput = {
     artwork,
-    selection: { ...selection, paths: batches[0] ?? [] },
-    attachedNames: files.map((f) => f.name),
+    selection: { ...selection, paths: first.attempted },
+    attachedNames: first.files.map((f) => f.name),
     imagesWithheld,
     posterId: ctx.posterId,
-    continued: imagesWithheld === null && batches.length > 1,
+    continued: packer.hasMore(),
   };
-  const rest = imagesWithheld === null ? batches.slice(1) : [];
   // 続きは 1 通目と同じ作品情報から選んだ画像を載せる。作品情報を読み直さないのは、読み直した一覧で選び直すと、
   // ページの位置が 1 通目とずれ、欠けや重なりを見分けられなくなるため。年齢区分の古さは、1 通目と同じく作品情報の
   // 保存の期間 (10 分) と送るあいだの時間までである。
   // 年齢制限のある作品は、続きごとにチャンネルの年齢制限を読み直し、外されていたら、その続きと以後の続きを出さない。
   let stopped = false;
-  const continuations = rest.map((paths) => async (): Promise<ContinuationPart | null> => {
-    if (stopped) return null;
-    const batch = await fetchBatch(paths, artwork, fetchImg);
+  const nextContinuation = async (): Promise<ContinuationStep> => {
+    if (stopped || !packer.hasMore()) return { done: true };
+    const batch = await packer.next();
     if (!showsFullContent(artwork.illust, false) && !(await ctx.ageRestricted())) {
       stopped = true;
-      return null;
+      return { done: false, part: null };
     }
-    if (batch.length === 0) return null;
+    if (batch.files.length === 0) return { done: false, part: null };
     return {
-      payload: {
-        components: buildContinuationComponents(
-          artwork.illust,
-          batch.map((f) => f.name),
-          ctx.posterId,
-        ),
-        files: batch,
+      done: false,
+      part: {
+        payload: {
+          components: buildContinuationComponents(
+            artwork.illust,
+            batch.files.map((f) => f.name),
+            ctx.posterId,
+          ),
+          files: batch.files,
+        },
+        complete: batch.missing === 0,
       },
-      complete: batch.length === paths.length,
     };
-  });
+  };
   // ページ番号の無い URL では、ページの一覧が作品のページ数より短いか取れずに表紙だけになったときも、出し切れなかったとする。
   const expected = selection.selectedPage === null ? artwork.illust.pageCount : 1;
   const complete =
     imagesWithheld !== null ||
-    (!selection.gaps &&
-      selection.paths.length === expected &&
-      files.length === (batches[0]?.length ?? 0));
-  return { components: buildReplyComponents(input, adult), files, complete, continuations };
+    (!selection.gaps && selection.paths.length === expected && first.missing === 0);
+  return {
+    components: buildReplyComponents(input, adult),
+    files: first.files,
+    complete,
+    nextContinuation,
+    hasMoreContinuations: () => !stopped && packer.hasMore(),
+  };
 }
 
-// 1 通分の画像を取る。1 枚の上限と 1 通の合計の上限を超える画像は省く。
-async function fetchBatch(
+interface PackedBatch {
+  files: FetchedImage[];
+  // この返信のために取りに行った画像の path。
+  attempted: string[];
+  // 取れなかった画像の数。
+  missing: number;
+}
+
+// paths の画像を順に取り、1 通に 10 枚までと 1 通の合計の上限までを詰める。合計の上限に入らなかった画像は、
+// 捨てずに次の返信の最初に回す。1 枚の上限を超える画像と取れなかった画像は省き、missing に数える。
+// 順に取る。並べて取ると、1 通に入らない画像まで先に取ってメモリに抱えるため。
+function imagePacker(
   paths: string[],
   artwork: Artwork,
   fetchImg: ImageFetcher,
-): Promise<FetchedImage[]> {
-  const files: FetchedImage[] = [];
-  let total = 0;
-  for (const path of paths) {
-    const remaining = MAX_TOTAL_IMAGE_BYTES - total;
-    if (remaining <= 0) break;
-    // 順に取る。並べて取ると、全体の上限で省く画像を決める前に、省く画像まで取ってしまうため。
-    // eslint-disable-next-line no-await-in-loop
-    const image = await fetchImg(path, Math.min(MAX_IMAGE_BYTES, remaining), artwork);
-    if (image === null) continue;
-    total += image.data.byteLength;
-    files.push(image);
-  }
-  return files;
+): { next: () => Promise<PackedBatch>; hasMore: () => boolean } {
+  let cursor = 0;
+  let carried: { path: string; image: FetchedImage } | null = null;
+  return {
+    hasMore: () => carried !== null || cursor < paths.length,
+    next: async () => {
+      const batch: PackedBatch = { files: [], attempted: [], missing: 0 };
+      let total = 0;
+      if (carried !== null) {
+        batch.files.push(carried.image);
+        batch.attempted.push(carried.path);
+        total = carried.image.data.byteLength;
+        carried = null;
+      }
+      while (batch.files.length < MAX_IMAGES && cursor < paths.length) {
+        const path = paths[cursor] as string;
+        cursor += 1;
+        // eslint-disable-next-line no-await-in-loop
+        const image = await fetchImg(path, MAX_IMAGE_BYTES, artwork);
+        if (image === null) {
+          batch.attempted.push(path);
+          batch.missing += 1;
+          continue;
+        }
+        if (total + image.data.byteLength > MAX_TOTAL_IMAGE_BYTES) {
+          carried = { path, image };
+          break;
+        }
+        batch.attempted.push(path);
+        total += image.data.byteLength;
+        batch.files.push(image);
+      }
+      return batch;
+    },
+  };
 }
