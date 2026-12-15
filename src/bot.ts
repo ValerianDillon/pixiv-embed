@@ -345,9 +345,12 @@ export function createClient(deps: BotDeps): Client {
     // 送るたびに、送信 (画像を載せるなら添付も) の権限を discord.js の cache から求め直す。
     // 作品を順に処理し、ページの多い作品は続きを送るのに時間がかかるので、処理の始めの権限は古くなりうる。
     // 送れなくなったチャンネルに送信を試みないため。
-    const canSendNow = (withFiles: boolean): boolean => {
+    const livePerms = (): Readonly<PermissionsBitField> | null => {
       const me = client.user;
-      const live = me === null ? null : message.channel.permissionsFor(me);
+      return me === null ? null : message.channel.permissionsFor(me);
+    };
+    const canSendNow = (withFiles: boolean): boolean => {
+      const live = livePerms();
       return (
         live !== null &&
         canReply(message.channel, live) &&
@@ -424,7 +427,8 @@ export function createClient(deps: BotDeps): Client {
       outcome.answered === outcome.found &&
       outcome.incomplete === 0 &&
       !links.hasOtherLinks &&
-      perms.has(PermissionFlagsBits.ManageMessages)
+      // 処理のあいだに権限が外されうるので、処理の始めの perms ではなく今の権限を見る。
+      livePerms()?.has(PermissionFlagsBits.ManageMessages) === true
     ) {
       try {
         await message.suppressEmbeds(true);

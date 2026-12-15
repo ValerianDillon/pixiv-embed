@@ -44,7 +44,7 @@ export interface ContinuationPart {
 export interface Reply extends ReplyPayload {
   // 1 通目に載せるはずの画像をすべて取れたか。年齢制限や添付の権限で画像を出さないと決めた返信は true とする。
   complete: boolean;
-  // 11 枚目以降を 10 枚ずつ載せる続きの返信。順に呼び、null が返ったもの (画像を 1 枚も取れなかった、止めた) は送らない。
+  // 10 枚を超える分を 10 枚ずつ載せる続きの返信。順に呼び、null が返ったもの (画像を 1 枚も取れなかった、止めた) は送らない。
   // 呼んだときに画像を取るので、メモリに置く画像は 1 通分にとどまる。
   continuations: (() => Promise<ContinuationPart | null>)[];
 }

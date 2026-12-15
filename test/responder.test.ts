@@ -356,6 +356,23 @@ describe("buildReply", () => {
     );
     expect(reply?.files).toHaveLength(10);
     expect(await reply?.continuations[0]?.()).toBeNull();
+    expect(inner.requests.map((r) => r.path)).toContain(
+      "img-master/img/2026/12/07/16/44/43/900000002_p13_master1200.jpg",
+    );
+  });
+
+  test("年齢制限のある作品の続きは、チャンネルの年齢制限が付いたままなら出す", async () => {
+    const { fetcher } = imagesOf();
+    const reply = await buildReply(
+      { id: "900000002", page: null },
+      loaderOf({ illust: { ...many, xRestrict: 1 }, pages: manyPages }),
+      adult,
+      fetcher,
+    );
+    const next = await reply?.continuations[0]?.();
+    expect(names(next?.payload.files)).toEqual(
+      [10, 11, 12, 13].map((n) => `900000002_p${n}_master1200.jpg`),
+    );
   });
 
   test("画像を出さない返信には、続きを付けない", async () => {

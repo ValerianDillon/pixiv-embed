@@ -156,7 +156,7 @@ export interface ReplyInput {
   imagesWithheld: "age" | "permission" | null;
   // 返信を出させた人の利用者 ID。削除のボタンに入れる。
   posterId: string;
-  // 11 枚目以降を続きの返信で出すか。続きは 10 枚ずつ送り、取れなかった続きは送らないので、通数は書かない。
+  // 10 枚を超える分を続きの返信で出すか。続きは 10 枚ずつ送り、取れなかった続きは送らないので、通数は書かない。
   continued: boolean;
 }
 
@@ -251,7 +251,7 @@ function deleteRow(posterId: string): APIMessageTopLevelComponent {
   };
 }
 
-// 11 枚目以降を載せる続きの返信。作品名だけを書き、作品の本文は 1 通目に任せる。
+// 10 枚を超える分を載せる続きの返信。作品名だけを書き、作品の本文は 1 通目に任せる。
 export function buildContinuationComponents(
   illust: IllustBody,
   attachedNames: string[],
