@@ -7,7 +7,7 @@ import type {
   REST,
   RESTOptions,
 } from "discord.js";
-import { ComponentType, Message, MessageFlags } from "discord.js";
+import { ActivityType, ComponentType, Message, MessageFlags } from "discord.js";
 
 import {
   createClient,
@@ -243,5 +243,21 @@ describe("rejectLongRateLimit", () => {
     expect(rejectLongRateLimit(rateLimit(5001))).toBe(true);
     // 429 の応答の timeToReset は、まだ余裕のあるルートの残り時間であることがあるので見ない。
     expect(rejectLongRateLimit(rateLimit(1000, 64_570))).toBe(false);
+  });
+});
+
+describe("createClient", () => {
+  test("バージョンを渡すと、接続のたびの IDENTIFY に載る presence に Watching の activity として置く", () => {
+    const client = createClient({ loader: { load: async () => null }, version: "v1.2.3" });
+    expect(client.options.presence?.activities).toEqual([
+      { name: "v1.2.3", type: ActivityType.Watching },
+    ]);
+  });
+
+  test("バージョンが無いか空なら、activity を置かない", () => {
+    for (const version of [undefined, ""]) {
+      const client = createClient({ loader: { load: async () => null }, version });
+      expect(client.options.presence?.activities ?? []).toEqual([]);
+    }
   });
 });

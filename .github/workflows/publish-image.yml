@@ -103,6 +103,9 @@ jobs:
           push: true
           tags: ${{ steps.metadata.outputs.tags }}
           labels: ${{ steps.metadata.outputs.labels }}
+          # bot が利用者の一覧に出すバージョン。tag は上の検証で v<major>.<minor>.<patch> に限っている。workflow_dispatch では空になる。
+          build-args: |
+            APP_VERSION=${{ github.event.release.tag_name }}
           # public リポジトリでは BuildKit の provenance が既定で付くが、provenance は attest job の 1 つにまとめる。
           # BuildKit 側も付けると push 対象が attestation manifest を含む index になり、同じ来歴が 2 か所に置かれる。
           provenance: false

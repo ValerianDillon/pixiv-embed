@@ -10,6 +10,7 @@ import type {
   User,
 } from "discord.js";
 import {
+  ActivityType,
   ChannelType,
   Client,
   Events,
@@ -189,10 +190,17 @@ async function handleDelete(interaction: ButtonInteraction): Promise<void> {
 export interface BotDeps {
   loader: ArtworkLoader;
   fetchImage?: ImageFetcher;
+  // 利用者の一覧に出すバージョン (Release の tag)。無ければ何も出さない。
+  version?: string;
 }
 
 export function createClient(deps: BotDeps): Client {
   const client = new Client({
+    // 接続のあとに ClientUser#setActivity で設定すると、Gateway に接続し直したときの IDENTIFY に載らず、表示が消える。
+    // ClientOptions に置くと、discord.js が接続のたびに IDENTIFY に載せる。
+    ...(deps.version
+      ? { presence: { activities: [{ name: deps.version, type: ActivityType.Watching }] } }
+      : {}),
     intents: [
       GatewayIntentBits.Guilds,
       GatewayIntentBits.GuildMessages,
