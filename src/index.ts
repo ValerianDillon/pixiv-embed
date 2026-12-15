@@ -1,10 +1,11 @@
-// 起動。環境変数を読み、Discord に接続し、生きているかを答える /health を開く。
+// 起動。環境変数を読み、Discord に接続し、生きているかを答える /health と、調査に使う /status を開く。
 
 import { Events } from "discord.js";
 
 import { createArtworkLoader } from "./artwork";
 import { createClient, onUnauthorized } from "./bot";
 import { parseSessions } from "./pixiv";
+import { handleRequest } from "./stats";
 
 const token = process.env.DISCORD_TOKEN;
 if (token === undefined || token === "") {
@@ -33,17 +34,12 @@ onUnauthorized(client, () => {
   process.exit(1);
 });
 
-// Kubernetes の probe に使う。最初の接続を終えるまでは 503 を、終えた後は 200 を返す。
-// discord.js は再接続のあいだも client.isReady() を true のままにするので、そのあいだも 200 になる。
+// /health と /status の扱いは src/stats.ts の handleRequest にある。
 const port = Number(process.env.PORT ?? "3000");
 const server = Bun.serve({
   port,
-  fetch(req) {
-    if (new URL(req.url).pathname !== "/health") return new Response("Not Found", { status: 404 });
-    return client.isReady()
-      ? new Response("ok")
-      : new Response("Discord に接続していない", { status: 503 });
-  },
+  fetch: (req, srv) =>
+    handleRequest(req, srv.requestIP(req)?.address, client.isReady(), process.env.APP_VERSION),
 });
 
 async function shutdown(): Promise<void> {

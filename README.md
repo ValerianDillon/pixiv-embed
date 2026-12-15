@@ -88,11 +88,16 @@ docker run -d --name pixiv-embed \
 | --- | --- | --- |
 | `DISCORD_TOKEN` | はい | bot の token |
 | `PIXIV_COOKIES` | いいえ | pixiv のアカウントの `PHPSESSID` の値。改行かカンマで区切って複数置ける |
-| `PORT` | いいえ | `/health` を待ち受ける port (既定は 3000) |
+| `PORT` | いいえ | `/health` と `/status` を待ち受ける port (既定は 3000) |
 | `APP_VERSION` | いいえ | Discord の利用者の一覧で bot の下に出すバージョン。Release の公開で作った image には、その Release の tag が入っている。workflow_dispatch で作った image では空になり、ソースから起動して設定しなければ値が無い。どちらの場合も何も出さない |
 
 `GET /health` は、Discord への最初の接続を終えるまでは 503 を、終えた後は 200 を返す。
 接続が切れて再接続するあいだも 200 のままで、Discord が再接続を認めない切断 (token の誤りなど) と、Discord の API が token を受け付けなくなったとき (401) は、bot が終了する。
+
+`GET /status` は、バージョン、起動時刻、メモリの使用量と、起動してからの返信や失敗の数を JSON で返す。
+数は種類ごとの合計だけで、作品、メッセージ、利用者、チャンネルの ID を含まない。
+ループバック (127.0.0.1 と ::1) からの要求にだけ答え、ほかの要求元には 404 を返す。ループバックに届くのは、コンテナの中と、ネットワークを共有するもの (Kubernetes の同じ Pod の別のコンテナ、`kubectl port-forward`) である。
+イメージはシェルを持たないので、たとえば `docker exec pixiv-embed bun -e 'console.log(await (await fetch("http://127.0.0.1:3000/status")).text())'` で読む。
 
 ### pixiv のアカウントを使う
 

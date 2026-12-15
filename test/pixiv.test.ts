@@ -98,7 +98,7 @@ describe("取得の失敗のログ", () => {
         headers: { "Content-Type": "text/html; charset=UTF-8", "cf-mitigated": "challenge" },
       });
     expect(await warnings("900000003")).toEqual([
-      "pixiv の illust/900000003 を取れない: 応答が JSON でない (HTTP 403、Content-Type: text/html; charset=UTF-8、cf-mitigated: challenge、cf-error-type: なし)",
+      "pixiv の illust/900000003 を取れない: 応答が JSON でない (HTTP 403、Content-Type: text/html、cf-mitigated: challenge、cf-error-type: なし)",
     ]);
   });
 
@@ -115,7 +115,7 @@ describe("取得の失敗のログ", () => {
         headers: { "Content-Type": "application/json; charset=utf-8", "cf-error-type": "1010" },
       });
     expect(await warnings("900000003")).toEqual([
-      "pixiv の illust/900000003 を取れない: エラーの応答 (HTTP 403、Content-Type: application/json; charset=utf-8、cf-mitigated: なし、cf-error-type: 1010、pixiv の形でない、error_code: 1010)",
+      "pixiv の illust/900000003 を取れない: エラーの応答 (HTTP 403、Content-Type: application/json、cf-mitigated: なし、cf-error-type: 1010、pixiv の形でない、error_code: 1010)",
     ]);
   });
 
@@ -165,16 +165,24 @@ describe("取得の失敗のログ", () => {
     ]);
   });
 
-  test("ヘッダの値は許す文字だけを 60 文字まで出す", async () => {
+  test("ヘッダは決まった形の値だけを出し、ほかは「その他」とする", async () => {
     stub.routes[`${AJAX}/900000003`] = () =>
       new Response("x", {
         status: 403,
-        headers: { "Content-Type": `text/html<script>${"a".repeat(80)}` },
+        headers: {
+          "Content-Type": `text/html<script>${"a".repeat(80)}`,
+          // 英小文字だけの値も、決まった値でなければ出さない。
+          "cf-mitigated": "abcdefghij",
+          // 数字だけの値も、Cloudflare のエラーの番号でなければ出さない。
+          "cf-error-type": "12345678",
+        },
       });
-    // 「text/htmlscript」の 15 文字と a の 45 文字で 60 文字になる。
-    expect(await warnings("900000003")).toEqual([
-      `pixiv の illust/900000003 を取れない: 応答が JSON でない (HTTP 403、Content-Type: text/htmlscript${"a".repeat(45)}、cf-mitigated: なし、cf-error-type: なし)`,
+    const lines = await warnings("900000003");
+    expect(lines).toEqual([
+      "pixiv の illust/900000003 を取れない: 応答が JSON でない (HTTP 403、Content-Type: その他、cf-mitigated: その他、cf-error-type: その他)",
     ]);
+    expect(lines.join("")).not.toContain("12345678");
+    expect(lines.join("")).not.toContain("abcdefghij");
   });
 });
 

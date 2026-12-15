@@ -58,7 +58,7 @@ jobs:
         id: metadata
         with:
           images: ${{ env.IMAGE }}
-          # latest は付けない。デプロイ側は digest で固定するので、動くタグは誤った取り込みの元になるだけである
+          # latest は付けない。動くタグは、デプロイ先が意図しないバージョンを取り込む元になる
           flavor: latest=false
           # SHA のタグは手動の実行にだけ付ける。Release にも付けると、手動で公開した commit を後で Release にしたとき、
           # 既存の SHA のタグで上書きの防止に止められ、Release のタグも公開されない。

@@ -1,6 +1,7 @@
 // pixiv の ajax の応答の型と取得。型は 2026-12-09 に実測した JSON (test/fixtures/) から、使う項目だけを書いた。
 
 import { toPximgPath } from "./pximg";
+import { tally } from "./stats";
 
 export const PIXIV_ORIGIN = "https://www.pixiv.net";
 
@@ -132,10 +133,20 @@ export function parsePages(body: unknown): PageBody[] | null {
   return pages;
 }
 
-// ヘッダの値をログに出すときは、英数字と一部の記号だけを 60 文字まで残す。上流の任意の文字列をそのまま出さないため。
+// 応答のヘッダは、取得の失敗を見分けるのに要る決まった値だけをログに出し、ほかは「その他」とする。形で許すと、上流の
+// 任意の文字列 (Cookie の値を含みうる) が形に合ったときに出てしまうため。Content-Type は charset などの引数を除いて比べる。
+// cf-error-type は Cloudflare のエラーの番号 (1000 番台) だけを出す。
+const HEADER_VALUES: Record<string, (value: string) => boolean> = {
+  "Content-Type": (v) => ["application/json", "text/html", "text/plain"].includes(v),
+  "cf-mitigated": (v) => v === "challenge",
+  "cf-error-type": (v) => /^1\d{3}$/.test(v),
+};
+
 function headerForLog(res: Response, name: string): string {
   const value = res.headers.get(name);
-  return value === null ? "なし" : value.replaceAll(/[^\w./+;= -]/g, "").slice(0, 60);
+  if (value === null) return "なし";
+  const head = (name === "Content-Type" ? value.split(";")[0] : value)?.trim().toLowerCase() ?? "";
+  return HEADER_VALUES[name]?.(head) === true ? head : "その他";
 }
 
 export interface Session {
@@ -193,15 +204,19 @@ async function fetchAjaxOnce<T>(
     res = await fetch(`${PIXIV_ORIGIN}/ajax/${path}`, { headers, signal, redirect: "manual" });
   } catch (error) {
     const name = error instanceof Error ? error.name : "不明";
+    tally("pixiv.failed.connect");
     console.warn(`pixiv の ${path} を取れない${who}: 接続できない (${name})`);
     return { ok: false, message: "pixiv に接続できない" };
   }
+  // 本文の形によらず、200 でない応答を HTTP の状態ごとに数える (失敗の理由ごとの数とは別)。
+  if (res.status !== 200) tally(`pixiv.http${res.status}`);
   // cf-mitigated と cf-error-type は、Cloudflare が自分で応答を作ったときに付ける。pixiv が返した応答には無い。
   const detail = `HTTP ${res.status}、Content-Type: ${headerForLog(res, "Content-Type")}、cf-mitigated: ${headerForLog(res, "cf-mitigated")}、cf-error-type: ${headerForLog(res, "cf-error-type")}`;
   let text: string;
   try {
     text = await res.text();
   } catch {
+    tally("pixiv.failed.read");
     console.warn(`pixiv の ${path} を取れない${who}: 応答の本文を読めない (${detail})`);
     return { ok: false, message: "pixiv の応答を読めない" };
   }
@@ -209,10 +224,12 @@ async function fetchAjaxOnce<T>(
   try {
     json = JSON.parse(text);
   } catch {
+    tally("pixiv.failed.notJson");
     console.warn(`pixiv の ${path} を取れない${who}: 応答が JSON でない (${detail})`);
     return { ok: false, message: "pixiv の応答が JSON でない" };
   }
   if (!isObject(json)) {
+    tally("pixiv.failed.shape");
     console.warn(`pixiv の ${path} を取れない${who}: 応答の形が違う (${detail})`);
     return { ok: false, message: "pixiv の応答の形が違う" };
   }
@@ -221,12 +238,14 @@ async function fetchAjaxOnce<T>(
     const code = isNumber(json.error_code) ? `、error_code: ${json.error_code}` : "";
     // pixiv 自身の応答は error を真偽値で持つ。持たなければ、pixiv の前段など別のところが作った応答である。
     const shape = typeof json.error === "boolean" ? "pixiv の形" : "pixiv の形でない";
+    tally("pixiv.failed.error");
     console.warn(`pixiv の ${path} を取れない${who}: エラーの応答 (${detail}、${shape}${code})`);
     // 結果の message は上流が返した文字列 (Cookie を含みうる) を入れず、状態だけを書く。
     return { ok: false, message: `HTTP ${res.status}` };
   }
   const body = parse(json.body);
   if (body === null) {
+    tally("pixiv.failed.shape");
     console.warn(`pixiv の ${path} を取れない${who}: 作品情報の形が違う (${detail})`);
     return { ok: false, message: "pixiv の応答の形が違う" };
   }
@@ -235,6 +254,7 @@ async function fetchAjaxOnce<T>(
 
 // 画像の URL が欠けたアカウントをログに残し、Cookie の入れ替えの目安にする。値ではなく PIXIV_COOKIES での順番を書く。
 function warnSession(session: Session, path: string, reason: string): void {
+  tally("pixiv.failed.session");
   console.warn(`pixiv のアカウント ${session.position} で ${path} を取れない: ${reason}`);
 }
 

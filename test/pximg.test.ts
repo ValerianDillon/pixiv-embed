@@ -68,6 +68,19 @@ describe("fetchImage", () => {
     expect(stub.calls[0]?.init?.redirect).toBe("manual");
   });
 
+  test("ログには、画像のファイル名のハッシュを伏せた path を出す", async () => {
+    const hashed =
+      "img-master/img/2026/12/08/02/13/07/900000003-0123456789abcdef0123456789abcdef_p0_master1200.jpg";
+    stub.routes[`https://i.pximg.net/${hashed}`] = () => new Response("", { status: 404 });
+    const lines = await warningsOf(async () => {
+      await fetchImage(hashed, 1024);
+    });
+    expect(lines).toEqual([
+      "pixiv の画像 img-master/img/2026/12/08/02/13/07/900000003-<伏せた>_p0_master1200.jpg を取れない: HTTP 404",
+    ]);
+    expect(lines.join("")).not.toContain("0123456789abcdef");
+  });
+
   test("許さない path は取りに行かない", async () => {
     expect(await fetchImage("img-original/img/2026/12/08/02/13/07/1_p0.jpg", 1024)).toBeNull();
     expect(urls()).toEqual([]);
@@ -86,17 +99,19 @@ describe("fetchImage", () => {
     ],
     [
       "画像でない形式",
-      200,
+      "画像の形式でない",
       () => new Response("<html>", { headers: { "Content-Type": "text/html" } }),
     ],
-  ])("%s の応答は省き、状態だけをログに出す", async (_name, status, route) => {
+  ])("%s の応答は省き、固定の理由だけをログに出す", async (_name, reason, route) => {
     stub.routes[`https://i.pximg.net/${IMG_PATH}`] = route;
     let result: unknown;
     const lines = await warningsOf(async () => {
       result = await fetchImage(IMG_PATH, 1024);
     });
     expect(result).toBeNull();
-    expect(lines).toEqual([`pixiv の画像を取れない: HTTP ${status}`]);
+    expect(lines).toEqual([
+      `pixiv の画像 ${IMG_PATH} を取れない: ${typeof reason === "number" ? `HTTP ${reason}` : reason}`,
+    ]);
   });
 
   test("上限を超える画像は、Content-Length が無くても、超えた時点で読むのをやめて捨てる", async () => {
@@ -123,7 +138,10 @@ describe("fetchImage", () => {
         { headers: { "Content-Type": "image/jpeg" } },
       );
     };
-    expect(await fetchImage(IMG_PATH, 1000)).toBeNull();
+    const lines = await warningsOf(async () => {
+      expect(await fetchImage(IMG_PATH, 1000)).toBeNull();
+    });
+    expect(lines).toEqual([`pixiv の画像 ${IMG_PATH} を取らない: 上限の 1000 バイトを超える`]);
     expect(pulls).toBe(2);
     expect(cancelled).toBe(true);
     const whole = await fetchImage(IMG_PATH, 3000);
@@ -141,7 +159,7 @@ describe("fetchImage", () => {
       result = await fetchImage(IMG_PATH, 1024);
     });
     expect(result).toBeNull();
-    expect(lines).toEqual(["pixiv の画像を取れない: 本文が空"]);
+    expect(lines).toEqual([`pixiv の画像 ${IMG_PATH} を取れない: 本文が空`]);
   });
 
   test("Content-Length が上限を超えていれば読まずに捨てる", async () => {
@@ -163,7 +181,10 @@ describe("fetchImage", () => {
         ),
         { headers: { "Content-Type": "image/png", "Content-Length": "5000" } },
       );
-    expect(await fetchImage(IMG_PATH, 1000)).toBeNull();
+    const lines = await warningsOf(async () => {
+      expect(await fetchImage(IMG_PATH, 1000)).toBeNull();
+    });
+    expect(lines).toEqual([`pixiv の画像 ${IMG_PATH} を取らない: 上限の 1000 バイトを超える`]);
     expect(pulls).toBe(0);
     expect(cancelled).toBe(true);
   });

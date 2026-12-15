@@ -10,13 +10,14 @@ mise install && bun install   # ツールと依存 (lefthook の hook も入る)
 mise run check                # format の確認、型検査、lint、試験、Markdown の lint (CI の check の job と同じ)
 bun run dev                   # DISCORD_TOKEN を置いて起動し、変更のたびに起動し直す
 bun run format && bun run format:md   # oxfmt と markdownlint-cli2 --fix
-docker build -t pixiv-embed:local .   # 本番と同じイメージ。DISCORD_TOKEN が無いと終了コード 1 で止まる
+docker build -t pixiv-embed:local .   # Release で公開するのと同じイメージ。DISCORD_TOKEN が無いと終了コード 1 で止まる
 ```
 
 ## 配置
 
 - イメージは GitHub Release (`v<major>.<minor>.<patch>` のタグ) を公開すると `.github/workflows/publish-image.yml` が GHCR に push する。既存のタグは上書きしない。
-- 持ち主の bot は自宅の Kubernetes で動き、その manifest と Secret は別のリポジトリにある。このリポジトリには置かない。
+- デプロイ先の manifest、Secret、デプロイ先に固有の手順 (配置の確認、コンテナへの入り方) はこのリポジトリに置かない。運用者は checkout の直下の `.ops` (git とイメージのビルドの対象外) に置き、入口は `.ops/README.md` である。本番の調査は `.agents/skills/production-investigation` の手順で行い、その skill は `.ops/README.md` を読めたらそれに従う。
+- `/status` (バージョン、起動時刻、メモリ、`src/stats.ts` の `tally` で数えた出来事の数) は、ループバック (コンテナの中と、同じ Pod の別のコンテナや port-forward のようにネットワークを共有するもの) からの要求にだけ答える。数には作品、メッセージ、利用者、チャンネルの ID を入れない。
 - 1 つの token で動かす bot は 1 つのプロセスだけにする。2 つ動かすと、どちらも同じメッセージに返信する (保存と制限がプロセスの中にあるため)。
 
 ## 年齢制限のある作品
@@ -38,13 +39,19 @@ docker build -t pixiv-embed:local .   # 本番と同じイメージ。DISCORD_TO
 
 - 返信は Components V2 (`MessageFlags.IsComponentsV2`) で送る。このフラグを付けたメッセージでは `content` と `embeds` が使えず、添付は Media Gallery から `attachment://<名前>` で指したものだけが表示される。
 - 返信には `allowedMentions: { parse: [], repliedUser: false }` を付ける。作品名や説明文の `@everyone` は Markdown の打ち消しでは止まらない。
-- 送れないチャンネルでは送信を試みない。無効な要求の上限は IP ごとに数えられ、自宅の出口の IP をほかの bot と共有している。
+- 送れないチャンネルでは送信を試みない。無効な要求の上限は IP ごとに数えられ、同じ出口の IP を使う別のクライアントがありうる。
 - ログにメッセージの本文、利用者 ID、チャンネル ID を出さない。discord.js のキャッシュにも、メッセージとその送り手を残さない (`MessageManager`、`UserManager`、`GuildMemberManager` を 0 にし、bot 自身だけ残す)。どちらも [docs/privacy.md](docs/privacy.md) が約束している。
 
 ## Conventions
 
 - コードコメントは「なぜそうしないか」を書く。上限や待ち時間の値には、その根拠 (Discord の文書や実測) を添える。
 - 秘密の値 (Discord の token、pixiv の Cookie) をコード、試験の fixture、ログ、Issue や PR に書かない。
+
+## 公開の場所に書くこと
+
+- このリポジトリは公開である。コード、コメント、文書、Issue と PR のタイトル、本文、コメント、コミットの件名と本文、リリースノートに、運用者の環境の名前と構成 (クラスタ、namespace、Pod、非公開のリポジトリ、ネットワーク、ホスト) と、運用中の実測値 (件数、割合、メモリの使用量や上限、時間) を書かない。
+- 設計の理由は値を出さずに書く。手元で合成の負荷をかけて測った値は、条件と日付を添えれば書いてよい。
+- 調査の報告をチャットに返すのは対象外で、公開の場所へ写すときにこの規則に従う。git の履歴は書き換えない。
 
 ## Git
 
