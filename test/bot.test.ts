@@ -247,7 +247,7 @@ describe("rejectLongRateLimit", () => {
 });
 
 describe("createClient", () => {
-  test("バージョンを渡すと、接続のたびの IDENTIFY に載る presence に Watching の activity として置く", () => {
+  test("バージョンを渡すと、ClientOptions の presence に Watching の activity として置く", () => {
     const client = createClient({ loader: { load: async () => null }, version: "v1.2.3" });
     expect(client.options.presence?.activities).toEqual([
       { name: "v1.2.3", type: ActivityType.Watching },

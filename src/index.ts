@@ -15,7 +15,7 @@ if (token === undefined || token === "") {
 const sessions = parseSessions(process.env.PIXIV_COOKIES);
 console.log(`pixiv のアカウントを ${sessions.length} 件読んだ`);
 
-// APP_VERSION は publish-image.yml が Release の tag を image に入れたもの。手元の起動と workflow_dispatch の image では空になる。
+// APP_VERSION は publish-image.yml が Release の tag を image に入れたもの。workflow_dispatch の image と、手元で設定せずに起動したときは空になる。
 const client = createClient({
   loader: createArtworkLoader(sessions),
   version: process.env.APP_VERSION,
