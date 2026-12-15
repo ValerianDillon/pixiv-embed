@@ -1,5 +1,8 @@
 // 取った画像をプロセスのメモリに置き、同じ画像を続けて求められたら pixiv から取り直さない。
 // 同じ作品が何度貼られても、i.pximg.net への取得は期限のあいだ 1 回にとどまる。
+// 鍵には path に加えて、取ったときの作品の年齢区分を入れる。path だけを鍵にすると、作者が年齢区分を変えて
+// 同じ path の画像を差し替えたとき、R-18 のときに取った画像を、全年齢の作品として年齢制限の無いチャンネルに出しうるため。
+// pixiv が差し替えで path を変えるかは確認していない。
 
 import type { FetchedImage } from "./pximg";
 import type { ImageFetcher } from "./responder";
@@ -25,22 +28,22 @@ export function cachingFetcher(
   const inflight = new Map<string, Promise<FetchedImage | null>>();
   let totalBytes = 0;
 
-  function drop(path: string): void {
-    const entry = entries.get(path);
+  function drop(key: string): void {
+    const entry = entries.get(key);
     if (entry === undefined) return;
-    entries.delete(path);
+    entries.delete(key);
     totalBytes -= entry.image.data.byteLength;
   }
 
   function sweep(): void {
     const at = now();
-    for (const [path, entry] of entries) {
+    for (const [key, entry] of entries) {
       if (entry.expiresAt > at) break;
-      drop(path);
+      drop(key);
     }
   }
 
-  function store(path: string, image: FetchedImage): void {
+  function store(key: string, image: FetchedImage): void {
     const size = image.data.byteLength;
     if (size > maxTotalBytes) return;
     while (totalBytes + size > maxTotalBytes) {
@@ -48,29 +51,30 @@ export function cachingFetcher(
       if (oldest.done === true) break;
       drop(oldest.value);
     }
-    entries.set(path, { image, expiresAt: now() + ttlMs });
+    entries.set(key, { image, expiresAt: now() + ttlMs });
     totalBytes += size;
   }
 
-  async function load(path: string): Promise<FetchedImage | null> {
-    const hit = entries.get(path);
+  async function load(path: string, xRestrict: number): Promise<FetchedImage | null> {
+    const key = `${xRestrict}:${path}`;
+    const hit = entries.get(key);
     if (hit !== undefined) return hit.image;
-    const running = inflight.get(path);
+    const running = inflight.get(key);
     if (running !== undefined) return running;
-    const fetching = fetchImg(path, fetchLimit)
+    const fetching = fetchImg(path, fetchLimit, xRestrict)
       .then((image) => {
         // 取れなかった画像は置かない。一時的な失敗なら、次に求められたときに取り直せる。
-        if (image !== null) store(path, image);
+        if (image !== null) store(key, image);
         return image;
       })
-      .finally(() => inflight.delete(path));
-    inflight.set(path, fetching);
+      .finally(() => inflight.delete(key));
+    inflight.set(key, fetching);
     return fetching;
   }
 
-  return async (path, maxBytes) => {
+  return async (path, maxBytes, xRestrict) => {
     sweep();
-    const image = await load(path);
+    const image = await load(path, xRestrict);
     return image !== null && image.data.byteLength <= maxBytes ? image : null;
   };
 }

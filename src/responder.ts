@@ -29,7 +29,12 @@ export interface ReplyPayload {
   files: FetchedImage[];
 }
 
-export type ImageFetcher = (path: string, maxBytes: number) => Promise<FetchedImage | null>;
+// xRestrict は、その画像を出す作品の今の年齢区分である。取得そのものには使わない (src/imageCache.ts)。
+export type ImageFetcher = (
+  path: string,
+  maxBytes: number,
+  xRestrict: number,
+) => Promise<FetchedImage | null>;
 
 // 作品情報を取れなければ null を返し、返信しない。削除、非公開、全体公開でない作品、pixiv に届かないときがここに来る。
 export async function buildReply(
@@ -71,7 +76,11 @@ async function compose(
       if (remaining <= 0) break;
       // 順に取る。並べて取ると、全体の上限で省く画像を決める前に、省く画像まで取ってしまうため。
       // eslint-disable-next-line no-await-in-loop
-      const image = await fetchImg(path, Math.min(MAX_IMAGE_BYTES, remaining));
+      const image = await fetchImg(
+        path,
+        Math.min(MAX_IMAGE_BYTES, remaining),
+        artwork.illust.xRestrict,
+      );
       if (image === null) continue;
       total += image.data.byteLength;
       files.push(image);

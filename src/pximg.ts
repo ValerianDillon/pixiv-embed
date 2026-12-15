@@ -77,6 +77,10 @@ export async function fetchImage(path: string, maxBytes: number): Promise<Fetche
     console.warn("pixiv の画像を取れない: 本文を読めない");
     return null;
   }
+  if (size === 0) {
+    console.warn("pixiv の画像を取れない: 本文が空");
+    return null;
+  }
   const data = new Uint8Array(size);
   let offset = 0;
   for (const chunk of chunks) {

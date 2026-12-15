@@ -104,9 +104,11 @@ describe("buildReply", () => {
   test("画像を取るあいだにチャンネルの年齢制限が外されたら、R-18 の画像と本文を出さない返信に組み直す", async () => {
     let restricted = true;
     const { fetcher, requests } = imagesOf();
-    const flipping: ImageFetcher = async (path, maxBytes) => {
+    const ratings: number[] = [];
+    const flipping: ImageFetcher = async (path, maxBytes, xRestrict) => {
       restricted = false;
-      return fetcher(path, maxBytes);
+      ratings.push(xRestrict);
+      return fetcher(path, maxBytes, xRestrict);
     };
     const reply = await buildReply(
       { id: "900000003", page: null },
@@ -115,6 +117,8 @@ describe("buildReply", () => {
       flipping,
     );
     expect(requests).toHaveLength(2);
+    // 画像の保存の鍵に入る年齢区分として、作品の xRestrict を渡す。
+    expect(ratings).toEqual([1, 1]);
     expect(reply?.files).toEqual([]);
     const json = JSON.stringify(reply?.components);
     expect(json).toContain("画像、説明文、タグは年齢制限のあるチャンネルでのみ表示する");
@@ -125,9 +129,9 @@ describe("buildReply", () => {
   test("全年齢の作品は、年齢制限が外されても取り直さない", async () => {
     let restricted = true;
     const { fetcher, requests } = imagesOf();
-    const flipping: ImageFetcher = async (path, maxBytes) => {
+    const flipping: ImageFetcher = async (path, maxBytes, xRestrict) => {
       restricted = false;
-      return fetcher(path, maxBytes);
+      return fetcher(path, maxBytes, xRestrict);
     };
     const reply = await buildReply(
       { id: "900000003", page: null },
