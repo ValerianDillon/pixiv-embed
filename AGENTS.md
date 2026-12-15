@@ -1,7 +1,7 @@
 # pixiv-embed
 
 Discord に貼られた pixiv の作品 URL に、画像と作品情報で返信する Discord bot (Bun、discord.js)。
-使い方、応える URL、仕組みは [README.md](README.md) にある。
+使い方 (応える URL を含む)、仕組みは [README.md](README.md) にある。
 
 ## Commands
 
