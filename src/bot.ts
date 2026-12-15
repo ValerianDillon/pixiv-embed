@@ -186,6 +186,9 @@ function errorName(error: unknown): string {
   return error instanceof Error ? error.name : "不明";
 }
 
+// Discord が権限の不足で送信を拒否したときのエラーコード (Missing Access、Missing Permissions)。
+const DENIED_CODES = new Set(["50001", "50013"]);
+
 // 続きを送り終える前に止めた作品に、削除のボタンを付けた短い返信を送る。失敗しても作品の返信は送れているので、記録だけする。
 async function postTail(
   message: Message,
@@ -214,11 +217,17 @@ interface GroupQuery {
   originalId: string;
 }
 
-// 1 通目から押された返信までの、bot が同じ元のメッセージに返した同じ作品の返信の ID を、古い順に返す。
-// メッセージの本文は ID と作品のリンクを見るためだけに読み、保存しない。
-export async function collectGroup(rest: Pick<REST, "get">, q: GroupQuery): Promise<string[]> {
+export interface FoundGroup {
+  // 見つけた返信の ID (古い順)。
+  ids: string[];
+  // 押された返信まで読めたか。読む回数の上限で止まったときは false。
+  complete: boolean;
+}
+
+// 1 通目から押された返信までの、bot が同じ元のメッセージに返した返信の ID を探す。
+// メッセージは送り手と返信先を見るためだけに読み、保存しない。
+export async function collectGroup(rest: Pick<REST, "get">, q: GroupQuery): Promise<FoundGroup> {
   const last = BigInt(q.lastId);
-  const link = new RegExp(`/artworks/${q.group.artworkId}(?!\\d)`);
   const ids: string[] = [];
   let after = (BigInt(q.group.firstId) - 1n).toString();
   for (let page = 0; page < GROUP_SCAN_PAGES; page += 1) {
@@ -228,19 +237,16 @@ export async function collectGroup(rest: Pick<REST, "get">, q: GroupQuery): Prom
     })) as APIMessage[];
     const sorted = batch.toSorted((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
     for (const m of sorted) {
-      if (BigInt(m.id) > last) return ids;
-      if (
-        m.author.id === q.botId &&
-        m.message_reference?.message_id === q.originalId &&
-        link.test(JSON.stringify(m.components ?? []))
-      )
+      if (BigInt(m.id) > last) return { ids, complete: true };
+      if (m.author.id === q.botId && m.message_reference?.message_id === q.originalId)
         ids.push(m.id);
     }
     const newest = sorted.at(-1);
-    if (newest === undefined || batch.length < 100) return ids;
+    if (newest === undefined || batch.length < 100) return { ids, complete: true };
+    if (BigInt(newest.id) >= last) return { ids, complete: true };
     after = newest.id;
   }
-  return ids;
+  return { ids, complete: false };
 }
 
 // 削除のボタン。返信を出させた人 (URL を貼った人か、メニューのコマンドを使った人) と、チャンネルでメッセージの管理の
@@ -264,24 +270,27 @@ async function handleDelete(interaction: ButtonInteraction): Promise<void> {
   const { channelId, id: pressedId } = interaction.message;
   const originalId = interaction.message.reference?.messageId;
   let others: string[] = [];
+  // 押された返信は、ほかの返信をすべて見つけて消せたときだけ消す。作品の返信で削除のボタンを持つのは押された返信だけ
+  // なので、残りを消せないまま消すと、利用者が残りを消す手段が無くなる。
+  let found = true;
   if (target.group !== null && originalId !== undefined) {
     try {
-      others = (
-        await collectGroup(interaction.client.rest, {
-          channelId,
-          group: target.group,
-          lastId: pressedId,
-          botId: interaction.client.user.id,
-          originalId,
-        })
-      ).filter((id) => id !== pressedId);
+      const group = await collectGroup(interaction.client.rest, {
+        channelId,
+        group: target.group,
+        lastId: pressedId,
+        botId: interaction.client.user.id,
+        originalId,
+      });
+      others = group.ids.filter((id) => id !== pressedId);
+      found = group.complete;
     } catch (error) {
-      // 探せなくても、押された返信は消す。
+      found = false;
       tally("delete.groupFailed");
       console.warn(`同じ作品の返信を探せない (${errorName(error)})`);
     }
   }
-  let failed = 0;
+  let failed = found ? 0 : 1;
   for (const id of others) {
     try {
       // eslint-disable-next-line no-await-in-loop
@@ -302,8 +311,9 @@ async function handleDelete(interaction: ButtonInteraction): Promise<void> {
     // ロックしてアーカイブしたスレッドなど、bot が消せない場所では、押した人にそれを伝える。
     console.warn(`返信を削除できない (${errorName(error)})`);
     await interaction.followUp({
-      content:
-        "この返信を削除できなかった。ロックしたスレッドでは、メッセージの管理とスレッドの管理の権限を持つ人が、Discord の画面から削除できる。",
+      content: found
+        ? "この返信を削除できなかった。ロックしたスレッドでは、メッセージの管理とスレッドの管理の権限を持つ人が、Discord の画面から削除できる。"
+        : "この作品のほかの返信をすべては見つけられなかったので、見つけた分だけを消し、この返信は残した。もう一度押すと、残りを探す。",
       flags: MessageFlags.Ephemeral,
     });
   }
@@ -418,8 +428,31 @@ export function createClient(deps: BotDeps): Client {
   });
   const queue = new WorkQueue(CONCURRENCY, MAX_WAITING);
   const rate = new UserRateLimit(USER_LIMIT, USER_WINDOW_MS);
+  // 返信している元のメッセージの ID。1 つのメッセージには同時に 1 つの処理だけが返信する。削除のボタンは、1 通目から
+  // 最後の返信までの、同じ元のメッセージへの bot の返信をまとめて消すので、別の処理 (別の利用者がメニューで出させた
+  // 返信) が間に入ると、その返信も消してしまうため。
+  const answering = new Set<string>();
   setInterval(() => rate.sweep(), SWEEP_INTERVAL_MS).unref();
   const fetchImg = deps.fetchImage ?? cachingFetcher(fetchImage, MAX_IMAGE_BYTES);
+
+  // 同じメッセージにほかの処理が返信していなければ answer を呼ぶ。返信しているなら null を返す。
+  async function answerAlone(
+    message: Message<true>,
+    links: ExtractedLinks,
+    requesterId: string,
+    perms: Readonly<PermissionsBitField>,
+  ): Promise<AnswerOutcome | null> {
+    if (answering.has(message.id)) {
+      tally("message.busy");
+      return null;
+    }
+    answering.add(message.id);
+    try {
+      return await answer(message, links, requesterId, perms);
+    } finally {
+      answering.delete(message.id);
+    }
+  }
 
   // メッセージの作品に返信する。requesterId は、回数を数え、返信の削除のボタンを押せる人である。
   // perms は処理の始めの bot の権限で、メニューでは Discord が interaction に付けた権限である。
@@ -502,7 +535,9 @@ export function createClient(deps: BotDeps): Client {
           );
           sent = true;
           tally("reply.sent");
-          const groupRow = deleteRow(requesterId, { firstId, artworkId: ref.id });
+          const groupRow = deleteRow(requesterId, { firstId });
+          // 送信の権限が無いと Discord が拒否したら、短い返信も送らない (送れないチャンネルには送信を試みない)。
+          let denied = false;
           try {
             // 続きは 1 通目と同じ作業の枠の中で順に送る。枠を空けると、続きの画像を抱えた送信が枠の数を超えて積み上がるため。
             // 権限は、画像を取る前 (取っても送れないなら取らない) と、取った後の送る直前の両方で確認する。
@@ -537,12 +572,15 @@ export function createClient(deps: BotDeps): Client {
               tally("continuation.sent");
               buttonPlaced = last;
             }
+          } catch (error) {
+            denied = DENIED_CODES.has(errorName(error));
+            throw error;
           } finally {
             // 続きを送り終える前に止めたときは、削除のボタンを付けた短い返信を最後に送る。送れなければ (送信の権限が無い
             // チャンネルには送信を試みない)、送った返信はメッセージの管理の権限を持つ人が Discord の画面から消す。
             if (!buttonPlaced) {
-              if (canSendNow(false))
-                await postTail(message, reply.tailComponents({ firstId, artworkId: ref.id }));
+              if (!denied && canSendNow(false))
+                await postTail(message, reply.tailComponents({ firstId }));
               else tally("tail.skipped");
             }
           }
@@ -609,7 +647,7 @@ export function createClient(deps: BotDeps): Client {
       return;
     }
     tally("artwork.omitted", links.omitted);
-    await answer(message, links, message.author.id, perms);
+    await answerAlone(message, links, message.author.id, perms);
   }
 
   // メニューのコマンド。自動の返信と違い、bot と webhook のメッセージにも応える。使った人が選んだメッセージだからである。
@@ -640,9 +678,16 @@ export function createClient(deps: BotDeps): Client {
       text = "このメッセージには、応えられる pixiv の作品の URL が無い。";
     } else {
       tally("artwork.omitted", links.omitted);
-      text = describeOutcome(
-        await answer(message, links, interaction.user.id, interaction.appPermissions),
+      const outcome = await answerAlone(
+        message,
+        links,
+        interaction.user.id,
+        interaction.appPermissions,
       );
+      text =
+        outcome === null
+          ? "このメッセージには今ほかの返信を出しているので、終わってから使う。"
+          : describeOutcome(outcome);
     }
     // コマンドには 3 秒以内に応答が要るので「考え中」は返したが、知らせることが無ければ、それを消して何も残さない。
     if (text === null) await interaction.deleteReply();

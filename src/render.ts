@@ -12,14 +12,15 @@ import { toPximgPath } from "./pximg";
 export const MAX_IMAGES = 10;
 export const TEXT_MAX_CHARS = 4000;
 // 削除のボタンの custom_id。後ろに返信を出させた人 (URL を貼った人か、メニューのコマンドを使った人) の利用者 ID を付け、
-// 押した人がその人かを確認する。複数の返信に分けた作品では、最後の返信のボタンにだけ、1 通目の返信の ID と作品 ID も
-// 付け、押されたら 1 通目からそのボタンの返信までの、同じ作品の返信をまとめて消す。
+// 押した人がその人かを確認する。複数の返信に分けた作品では、最後の返信のボタンにだけ 1 通目の返信の ID も付け、
+// 押されたら 1 通目からそのボタンの返信までの、bot が同じ元のメッセージに返した返信をまとめて消す。
+// 1 つのメッセージには同時に 1 つの処理だけが返信し (src/bot.ts の answering)、作品を順に処理するので、その範囲には
+// その作品の返信だけがある。
 export const DELETE_BUTTON_PREFIX = "pixiv-embed:delete:";
 
-// 複数の返信に分けた作品の、まとめて消す範囲。
+// 複数の返信に分けた作品の、まとめて消す範囲の始まり。
 export interface ReplyGroup {
   firstId: string;
-  artworkId: string;
 }
 
 export interface DeleteTarget {
@@ -32,14 +33,11 @@ const SNOWFLAKE = /^\d{1,20}$/;
 // custom_id から、押せる人と消す範囲を読む。形が違えば null を返す。
 export function parseDeleteId(customId: string): DeleteTarget | null {
   if (!customId.startsWith(DELETE_BUTTON_PREFIX)) return null;
-  const [posterId = "", firstId, artworkId, ...rest] = customId
-    .slice(DELETE_BUTTON_PREFIX.length)
-    .split(":");
+  const [posterId = "", firstId, ...rest] = customId.slice(DELETE_BUTTON_PREFIX.length).split(":");
   if (!SNOWFLAKE.test(posterId) || rest.length > 0) return null;
-  if (firstId === undefined && artworkId === undefined) return { posterId, group: null };
-  if (firstId === undefined || artworkId === undefined) return null;
-  if (!SNOWFLAKE.test(firstId) || !SNOWFLAKE.test(artworkId)) return null;
-  return { posterId, group: { firstId, artworkId } };
+  if (firstId === undefined) return { posterId, group: null };
+  if (!SNOWFLAKE.test(firstId)) return null;
+  return { posterId, group: { firstId } };
 }
 
 const NAMED_ENTITIES: Record<string, string> = {
@@ -268,7 +266,7 @@ export function deleteRow(
   posterId: string,
   group: ReplyGroup | null = null,
 ): APIMessageTopLevelComponent {
-  const suffix = group === null ? "" : `:${group.firstId}:${group.artworkId}`;
+  const suffix = group === null ? "" : `:${group.firstId}`;
   return {
     type: ComponentType.ActionRow,
     components: [

@@ -486,14 +486,12 @@ const row = (customId: string): APIMessageTopLevelComponent => ({
 });
 
 describe("削除のボタン", () => {
-  test("まとめて消すボタンには、1 通目の返信の ID と作品 ID を付け、読み戻せる", () => {
-    const group = { firstId: "1300000000000000001", artworkId: "900000002" };
+  test("まとめて消すボタンには、1 通目の返信の ID を付け、読み戻せる", () => {
+    const group = { firstId: "1300000000000000001" };
     expect(deleteRow("42")).toEqual(row("pixiv-embed:delete:42"));
-    expect(deleteRow("42", group)).toEqual(
-      row("pixiv-embed:delete:42:1300000000000000001:900000002"),
-    );
+    expect(deleteRow("42", group)).toEqual(row("pixiv-embed:delete:42:1300000000000000001"));
     expect(parseDeleteId("pixiv-embed:delete:42")).toEqual({ posterId: "42", group: null });
-    expect(parseDeleteId("pixiv-embed:delete:42:1300000000000000001:900000002")).toEqual({
+    expect(parseDeleteId("pixiv-embed:delete:42:1300000000000000001")).toEqual({
       posterId: "42",
       group,
     });
@@ -504,9 +502,8 @@ describe("削除のボタン", () => {
       "pixiv-embed:other:42",
       "pixiv-embed:delete:",
       "pixiv-embed:delete:abc",
-      "pixiv-embed:delete:42:1",
-      "pixiv-embed:delete:42:1:x",
-      "pixiv-embed:delete:42:1:2:3",
+      "pixiv-embed:delete:42:x",
+      "pixiv-embed:delete:42:1:2",
     ])
       expect(parseDeleteId(id)).toBeNull();
   });
@@ -514,13 +511,13 @@ describe("削除のボタン", () => {
   test("返信の最後の行 (削除のボタン) を置き換えるか外す", () => {
     const body = { type: ComponentType.TextDisplay, content: "本文" } as const;
     const old = deleteRow("42");
-    const next = deleteRow("42", { firstId: "1", artworkId: "2" });
+    const next = deleteRow("42", { firstId: "1" });
     expect(withDeleteRow([body, old], null)).toEqual([body]);
     expect(withDeleteRow([body, old], next)).toEqual([body, next]);
   });
 
   test("止めた作品の最後の短い返信は、作品名のリンクと、まとめて消すボタンを持つ", () => {
-    const group = { firstId: "1300000000000000001", artworkId: "900000002" };
+    const group = { firstId: "1300000000000000001" };
     expect(buildTailComponents({ ...many, illustTitle: "a*b" }, "42", group)).toEqual([
       {
         type: ComponentType.Container,
@@ -532,7 +529,7 @@ describe("削除のボタン", () => {
           },
         ],
       },
-      row("pixiv-embed:delete:42:1300000000000000001:900000002"),
+      row("pixiv-embed:delete:42:1300000000000000001"),
     ]);
   });
 });
