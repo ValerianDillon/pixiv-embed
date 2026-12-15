@@ -96,7 +96,7 @@ describe("fetchImage", () => {
       result = await fetchImage(IMG_PATH, 1024);
     });
     expect(result).toBeNull();
-    expect(lines).toEqual([`pixiv の画像を取れない: HTTP ${status}`]);
+    expect(lines).toEqual([`pixiv の画像 ${IMG_PATH} を取れない: HTTP ${status}`]);
   });
 
   test("上限を超える画像は、Content-Length が無くても、超えた時点で読むのをやめて捨てる", async () => {
@@ -141,7 +141,7 @@ describe("fetchImage", () => {
       result = await fetchImage(IMG_PATH, 1024);
     });
     expect(result).toBeNull();
-    expect(lines).toEqual(["pixiv の画像を取れない: 本文が空"]);
+    expect(lines).toEqual([`pixiv の画像 ${IMG_PATH} を取れない: 本文が空`]);
   });
 
   test("Content-Length が上限を超えていれば読まずに捨てる", async () => {

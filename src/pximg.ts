@@ -3,6 +3,7 @@
 // 応答の URL を検めずに取ると、壊れた応答や想定外の応答で、原寸の大きな画像や pixiv の外を取りに行きうるため。
 
 import { UPSTREAM_HEADERS } from "./pixiv";
+import { tally } from "./stats";
 
 export const PXIMG_ORIGIN = "https://i.pximg.net";
 
@@ -52,17 +53,20 @@ export async function fetchImage(path: string, maxBytes: number): Promise<Fetche
     });
   } catch (error) {
     const name = error instanceof Error ? error.name : "不明";
-    console.warn(`pixiv の画像を取れない: 接続できない (${name})`);
+    tally("image.failed.connect");
+    console.warn(`pixiv の画像 ${path} を取れない: 接続できない (${name})`);
     return null;
   }
   const contentType = (res.headers.get("Content-Type") ?? "").split(";")[0]?.trim() ?? "";
   if (res.status !== 200 || !ALLOWED_IMAGE_TYPES.has(contentType) || res.body === null) {
-    console.warn(`pixiv の画像を取れない: HTTP ${res.status}`);
+    tally(`image.failed.http${res.status}`);
+    console.warn(`pixiv の画像 ${path} を取れない: HTTP ${res.status}`);
     await cancelBody(res);
     return null;
   }
   const declared = Number(res.headers.get("Content-Length") ?? Number.NaN);
   if (Number.isFinite(declared) && declared > maxBytes) {
+    tally("image.tooLarge");
     await cancelBody(res);
     return null;
   }
@@ -72,15 +76,20 @@ export async function fetchImage(path: string, maxBytes: number): Promise<Fetche
     for await (const chunk of res.body) {
       size += chunk.byteLength;
       // ループを抜けると、ReadableStream の非同期の iterator が本文を取り消すので、残りは読まない。
-      if (size > maxBytes) return null;
+      if (size > maxBytes) {
+        tally("image.tooLarge");
+        return null;
+      }
       chunks.push(chunk);
     }
   } catch {
-    console.warn("pixiv の画像を取れない: 本文を読めない");
+    tally("image.failed.read");
+    console.warn(`pixiv の画像 ${path} を取れない: 本文を読めない`);
     return null;
   }
   if (size === 0) {
-    console.warn("pixiv の画像を取れない: 本文が空");
+    tally("image.failed.empty");
+    console.warn(`pixiv の画像 ${path} を取れない: 本文が空`);
     return null;
   }
   const data = new Uint8Array(size);
@@ -89,6 +98,7 @@ export async function fetchImage(path: string, maxBytes: number): Promise<Fetche
     data.set(chunk, offset);
     offset += chunk.byteLength;
   }
+  tally("image.fetched");
   return { name: path.slice(path.lastIndexOf("/") + 1), data };
 }
 

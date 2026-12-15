@@ -37,6 +37,7 @@ import { fetchImage } from "./pximg";
 import { DELETE_BUTTON_PREFIX } from "./render";
 import type { ImageFetcher, ReplyPayload } from "./responder";
 import { buildReply, MAX_IMAGE_BYTES } from "./responder";
+import { tally } from "./stats";
 import type { ExtractedLinks } from "./urls";
 import { extractLinks, MAX_ARTWORKS_PER_MESSAGE } from "./urls";
 
@@ -97,6 +98,7 @@ export async function fetchAgeRestricted(
       typeof parent === "object" && parent !== null && "nsfw" in parent && parent.nsfw === true
     );
   } catch {
+    tally("ageCheck.failed");
     return false;
   }
 }
@@ -188,6 +190,7 @@ async function handleDelete(interaction: ButtonInteraction): Promise<void> {
     interaction.user.id === posterId ||
     interaction.memberPermissions?.has(PermissionFlagsBits.ManageMessages) === true;
   if (!allowed) {
+    tally("delete.denied");
     await interaction.reply({
       content: "削除できるのは、この返信を出させた人と、メッセージの管理の権限を持つ人だけである。",
       flags: MessageFlags.Ephemeral,
@@ -200,7 +203,9 @@ async function handleDelete(interaction: ButtonInteraction): Promise<void> {
     await interaction.client.rest.delete(
       Routes.channelMessage(interaction.message.channelId, interaction.message.id),
     );
+    tally("delete.done");
   } catch (error) {
+    tally("delete.failed");
     // ロックしてアーカイブしたスレッドなど、bot が消せない場所では、押した人にそれを伝える。
     console.warn(`返信を削除できない (${errorName(error)})`);
     await interaction.followUp({
@@ -257,7 +262,7 @@ export function describeOutcome(outcome: AnswerOutcome): string | null {
 }
 
 // bot がこのチャンネルで返信を送れるか。送れないチャンネルでは送信を試みない。無効な要求の上限は IP ごとに数えられ、
-// 自宅の出口の IP をほかの bot と共有するので、失敗する送信を繰り返さない。返信には、元のメッセージの履歴を読む権限が要る。
+// 同じ出口の IP を使う別のクライアントがありうるので、失敗する送信を繰り返さない。返信には、元のメッセージの履歴を読む権限が要る。
 function canReply(channel: GuildTextBasedChannel, perms: Readonly<PermissionsBitField>): boolean {
   const send = channel.isThread()
     ? PermissionFlagsBits.SendMessagesInThreads
@@ -359,6 +364,7 @@ export function createClient(deps: BotDeps): Client {
     for (const ref of links.artworks) {
       if (!rate.take(requesterId)) {
         outcome.limited += 1;
+        tally("artwork.limited");
         continue;
       }
       let sent = false;
@@ -374,8 +380,12 @@ export function createClient(deps: BotDeps): Client {
             posterId: requesterId,
           };
           const reply = await buildReply(ref, deps.loader, ctx, fetchImg);
-          if (reply === null) return;
+          if (reply === null) {
+            tally("artwork.unavailable");
+            return;
+          }
           if (!canSendNow(reply.files.length > 0)) {
+            tally("artwork.permissionLost");
             console.warn(`作品 ${ref.id} に返信しない: 送信の権限が無くなった`);
             return;
           }
@@ -389,6 +399,7 @@ export function createClient(deps: BotDeps): Client {
             replyOptions({ components: reply.components, files: reply.files.splice(0) }),
           );
           sent = true;
+          tally("reply.sent");
           // 続きは 1 通目と同じ作業の枠の中で順に送る。枠を空けると、続きの画像を抱えた送信が枠の数を超えて積み上がるため。
           // 権限は、画像を取る前 (取っても送れないなら取らない) と、取った後の送る直前の両方で確認する。
           while (reply.hasMoreContinuations()) {
@@ -411,18 +422,26 @@ export function createClient(deps: BotDeps): Client {
             }
             // eslint-disable-next-line no-await-in-loop
             await postReply(message, replyOptions(part.payload));
+            tally("continuation.sent");
           }
         });
-        if (!accepted) console.warn(`作品 ${ref.id} に応えない: 待ち行列があふれた`);
+        if (!accepted) {
+          tally("artwork.queueFull");
+          console.warn(`作品 ${ref.id} に応えない: 待ち行列があふれた`);
+        }
       } catch (error) {
         // 1 作品の失敗で、同じメッセージの残りの作品を諦めない。続きの送信の失敗では、残りの続きを送らない。
         if (sent) incomplete = true;
+        tally(sent ? "continuation.failed" : "reply.failed");
         console.warn(
           `作品 ${ref.id} に${sent ? "続きの返信を送れない" : "返信できない"} (${errorName(error)})`,
         );
       } finally {
         if (sent) outcome.answered += 1;
-        if (sent && incomplete) outcome.incomplete += 1;
+        if (sent && incomplete) {
+          outcome.incomplete += 1;
+          tally("artwork.incomplete");
+        }
       }
     }
 
@@ -444,7 +463,9 @@ export function createClient(deps: BotDeps): Client {
     ) {
       try {
         await message.suppressEmbeds(true);
+        tally("embed.suppressed");
       } catch (error) {
+        tally("embed.suppressFailed");
         console.warn(`元のメッセージの埋め込みを消せない (${errorName(error)})`);
       }
     }
@@ -461,6 +482,8 @@ export function createClient(deps: BotDeps): Client {
     if (me === null) return;
     const perms = message.channel.permissionsFor(me);
     if (perms === null || !canReply(message.channel, perms)) return;
+    tally("message.answered");
+    tally("artwork.omitted", links.omitted);
     await answer(message, links, message.author.id, perms);
   }
 
@@ -471,6 +494,7 @@ export function createClient(deps: BotDeps): Client {
   ): Promise<void> {
     // 応答は 3 秒以内に要るので、作品を取る前に「考え中」を返す。
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    tally("menu.used");
     const message = interaction.targetMessage;
     const links = extractLinks(message.content);
     let text: string | null;
@@ -490,6 +514,7 @@ export function createClient(deps: BotDeps): Client {
     } else if (links.artworks.length === 0) {
       text = "このメッセージには、応えられる pixiv の作品の URL が無い。";
     } else {
+      tally("artwork.omitted", links.omitted);
       text = describeOutcome(
         await answer(message, links, interaction.user.id, interaction.appPermissions),
       );

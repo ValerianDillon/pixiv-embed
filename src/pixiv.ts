@@ -1,6 +1,7 @@
 // pixiv の ajax の応答の型と取得。型は 2026-12-09 に実測した JSON (test/fixtures/) から、使う項目だけを書いた。
 
 import { toPximgPath } from "./pximg";
+import { tally } from "./stats";
 
 export const PIXIV_ORIGIN = "https://www.pixiv.net";
 
@@ -193,6 +194,7 @@ async function fetchAjaxOnce<T>(
     res = await fetch(`${PIXIV_ORIGIN}/ajax/${path}`, { headers, signal, redirect: "manual" });
   } catch (error) {
     const name = error instanceof Error ? error.name : "不明";
+    tally("pixiv.failed.connect");
     console.warn(`pixiv の ${path} を取れない${who}: 接続できない (${name})`);
     return { ok: false, message: "pixiv に接続できない" };
   }
@@ -202,6 +204,7 @@ async function fetchAjaxOnce<T>(
   try {
     text = await res.text();
   } catch {
+    tally("pixiv.failed.read");
     console.warn(`pixiv の ${path} を取れない${who}: 応答の本文を読めない (${detail})`);
     return { ok: false, message: "pixiv の応答を読めない" };
   }
@@ -209,10 +212,12 @@ async function fetchAjaxOnce<T>(
   try {
     json = JSON.parse(text);
   } catch {
+    tally("pixiv.failed.notJson");
     console.warn(`pixiv の ${path} を取れない${who}: 応答が JSON でない (${detail})`);
     return { ok: false, message: "pixiv の応答が JSON でない" };
   }
   if (!isObject(json)) {
+    tally("pixiv.failed.shape");
     console.warn(`pixiv の ${path} を取れない${who}: 応答の形が違う (${detail})`);
     return { ok: false, message: "pixiv の応答の形が違う" };
   }
@@ -221,12 +226,14 @@ async function fetchAjaxOnce<T>(
     const code = isNumber(json.error_code) ? `、error_code: ${json.error_code}` : "";
     // pixiv 自身の応答は error を真偽値で持つ。持たなければ、pixiv の前段など別のところが作った応答である。
     const shape = typeof json.error === "boolean" ? "pixiv の形" : "pixiv の形でない";
+    tally(`pixiv.failed.http${res.status}`);
     console.warn(`pixiv の ${path} を取れない${who}: エラーの応答 (${detail}、${shape}${code})`);
     // 結果の message は上流が返した文字列 (Cookie を含みうる) を入れず、状態だけを書く。
     return { ok: false, message: `HTTP ${res.status}` };
   }
   const body = parse(json.body);
   if (body === null) {
+    tally("pixiv.failed.shape");
     console.warn(`pixiv の ${path} を取れない${who}: 作品情報の形が違う (${detail})`);
     return { ok: false, message: "pixiv の応答の形が違う" };
   }
@@ -235,6 +242,7 @@ async function fetchAjaxOnce<T>(
 
 // 画像の URL が欠けたアカウントをログに残し、Cookie の入れ替えの目安にする。値ではなく PIXIV_COOKIES での順番を書く。
 function warnSession(session: Session, path: string, reason: string): void {
+  tally("pixiv.failed.session");
   console.warn(`pixiv のアカウント ${session.position} で ${path} を取れない: ${reason}`);
 }
 
