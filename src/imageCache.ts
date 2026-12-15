@@ -11,9 +11,9 @@ import type { ImageFetcher } from "./responder";
 
 // 作品情報の保存 (src/artwork.ts) と同じ長さにする。作者が画像を差し替えてから最大でこの時間は、前の画像を出しうる。
 export const IMAGE_TTL_MS = 10 * 60 * 1000;
-// 置く画像の合計の上限。Pod の memory の limits (384Mi) に、起動の直後の使用量 (約 32 MiB)、この保存、
-// 同時に処理する 3 件の返信の画像 (1 通に最大 24 MiB) と、送信のときのその複製 2 つ (@discordjs/rest の Blob と、
-// Bun の fetch が組み立てる multipart の本文) を足して、32 + 32 + 72 × 3 = 280 MiB で収まるように決めた。
+// 置く画像の合計の上限。master1200 は 1 枚あたり数百 KB なので、数十作品の画像が入る。
+// 保存が Pod の memory の limits (384Mi) に足すのは最大でこの値で、1 通 24 MiB に近い返信を続けて送る最悪の場合の
+// 使用量 (保存の有無によらず limits に近づく) は、この保存ではなく 1 通の上限が決める。
 export const IMAGE_CACHE_BYTES = 32 * 1024 * 1024;
 
 // fetchLimit は、置くかどうかによらず 1 枚の取得で読む上限である。呼び出しごとの maxBytes (返信の残りの枠) は、
@@ -25,7 +25,8 @@ export function cachingFetcher(
 ): ImageFetcher {
   const maxTotalBytes = options.maxTotalBytes ?? IMAGE_CACHE_BYTES;
   const ttlMs = options.ttlMs ?? IMAGE_TTL_MS;
-  const now = options.now ?? Date.now;
+  // 期限は単調に進む時計で測る。Date.now は時計を合わせ直すと戻り、期限を過ぎた画像を使い回しうるため。
+  const now = options.now ?? (() => performance.now());
   // 入れた順に並ぶ。期限の長さは一定で入れ直さないので、先頭から期限の早い順でもある。
   const entries = new Map<string, { image: FetchedImage; expiresAt: number }>();
   const inflight = new Map<string, Promise<FetchedImage | null>>();
