@@ -157,7 +157,10 @@ function messageOf(client: Client): Message {
 describe("postReply", () => {
   test("元のメッセージへの返信として、メンションの通知を止め、nonce を付けて送る", async () => {
     const { client, bodies } = clientOf(200);
-    await postReply(messageOf(client), replyOptions({ components: [], files: [] }));
+    // 作った返信の ID を返す。まとめて消すボタンが 1 通目の返信を指すのに使う。
+    expect(await postReply(messageOf(client), replyOptions({ components: [], files: [] }))).toBe(
+      "99",
+    );
     expect(bodies).toHaveLength(1);
     expect(bodies[0]).toMatchObject({
       allowed_mentions: { parse: [], replied_user: false },
@@ -511,6 +514,9 @@ describe("collectGroup", () => {
     });
     // 押された返信が消えていて、その先のメッセージに飛んだとき。
     const skipped = restWith({ "2000": [reply("2009"), reply("2003")] });
-    expect((await collectGroup(skipped.rest, { ...query, lastId: "2008" })).complete).toBe(false);
+    expect(await collectGroup(skipped.rest, { ...query, lastId: "2008" })).toEqual({
+      ids: ["2003"],
+      complete: false,
+    });
   });
 });

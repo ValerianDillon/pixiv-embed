@@ -273,7 +273,8 @@ async function handleDelete(interaction: ButtonInteraction): Promise<void> {
   let others: string[] = [];
   // 押された返信は、ほかの返信をすべて見つけて消せたときだけ消す。作品の返信で削除のボタンを持つのは押された返信だけ
   // なので、残りを消せないまま消すと、利用者が残りを消す手段が無くなる。
-  let found = true;
+  // 返信先を読めない (元のメッセージへの参照が無い) ときは、まとめて消す範囲を決められないので、探せなかったとする。
+  let found = target.group === null;
   if (target.group !== null && originalId !== undefined) {
     try {
       const group = await collectGroup(interaction.client.rest, {
@@ -314,7 +315,7 @@ async function handleDelete(interaction: ButtonInteraction): Promise<void> {
     await interaction.followUp({
       content: found
         ? "この返信を削除できなかった。ロックしたスレッドでは、メッセージの管理とスレッドの管理の権限を持つ人が、Discord の画面から削除できる。"
-        : "この作品のほかの返信をすべては見つけられなかったので、見つけた分だけを消し、この返信は残した。bot にメッセージ履歴を読む権限があれば、もう一度押すと残りを探す。",
+        : "この作品のほかの返信をすべては見つけられなかったので、この返信は残した。メッセージの管理の権限を持つ人が、Discord の画面から削除できる。",
       flags: MessageFlags.Ephemeral,
     });
   }
