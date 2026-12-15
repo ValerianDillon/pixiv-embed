@@ -276,7 +276,7 @@ describe("createClient", () => {
 });
 
 // メッセージのメニューのコマンドの偽物。応答を記録する。
-function commandOf(content: string, channel: unknown) {
+function commandOf(content: string, channel: unknown, extra: bigint[] = []) {
   const replies: unknown[] = [];
   const interaction = {
     commandName: EMBED_COMMAND.name,
@@ -293,6 +293,7 @@ function commandOf(content: string, channel: unknown) {
     appPermissions: new PermissionsBitField([
       PermissionFlagsBits.ViewChannel,
       PermissionFlagsBits.ReadMessageHistory,
+      ...extra,
     ]),
     user: { id: "1" },
   };
@@ -337,7 +338,9 @@ describe("メニューのコマンド", () => {
   const textChannel = { isTextBased: () => true, isDMBased: () => false, isThread: () => false };
 
   test("作品の URL が無いメッセージには、使った人にだけそう伝える", async () => {
-    const { interaction, replies } = commandOf("こんにちは", textChannel);
+    const { interaction, replies } = commandOf("こんにちは", textChannel, [
+      PermissionFlagsBits.SendMessages,
+    ]);
     await run(interaction);
     expect(replies).toEqual([
       { defer: { flags: MessageFlags.Ephemeral } },
@@ -348,6 +351,17 @@ describe("メニューのコマンド", () => {
         },
       },
     ]);
+  });
+
+  test("cache に無いチャンネルでは、URL の有無を見ずに送れないと伝える", async () => {
+    const { interaction, replies } = commandOf("こんにちは", null);
+    await run(interaction);
+    expect(replies.at(-1)).toEqual({
+      edit: {
+        content: "bot がこのチャンネルに返信を送れない。",
+        allowedMentions: { parse: [], repliedUser: false },
+      },
+    });
   });
 
   test("bot が送れないチャンネルでは、返信を試みずに使った人にだけそう伝える", async () => {

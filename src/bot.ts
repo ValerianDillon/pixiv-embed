@@ -372,15 +372,18 @@ export function createClient(deps: BotDeps): Client {
     const message = interaction.targetMessage;
     const links = extractLinks(message.content);
     let text: string;
-    if (!message.inGuild() || links.artworks.length === 0) {
-      text = "このメッセージには、応えられる pixiv の作品の URL が無い。";
-    } else if (
+    // チャンネルを先に見る。discord.js は、cache に無いチャンネル (アーカイブしたスレッドなど) のメッセージをサーバの
+    // ものと見分けられず、inGuild() が false になるので、URL が無いと誤って伝えないため。
+    if (
       interaction.channel === null ||
       !interaction.channel.isTextBased() ||
       interaction.channel.isDMBased() ||
+      !message.inGuild() ||
       !canReply(interaction.channel, interaction.appPermissions)
     ) {
       text = "bot がこのチャンネルに返信を送れない。";
+    } else if (links.artworks.length === 0) {
+      text = "このメッセージには、応えられる pixiv の作品の URL が無い。";
     } else {
       text = describeOutcome(
         await answer(message, links, interaction.user.id, interaction.appPermissions),
