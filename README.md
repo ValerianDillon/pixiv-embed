@@ -88,7 +88,7 @@ docker run -d --name pixiv-embed \
 | `DISCORD_TOKEN` | はい | bot の token |
 | `PIXIV_COOKIES` | いいえ | pixiv のアカウントの `PHPSESSID` の値。改行かカンマで区切って複数置ける |
 | `PORT` | いいえ | `/health` を待ち受ける port (既定は 3000) |
-| `APP_VERSION` | いいえ | Discord の利用者の一覧で bot の下に出すバージョン。Release の公開で作った image には、その Release の tag が入っている。workflow_dispatch で作った image と手元の起動では、設定しなければ空で、何も出さない |
+| `APP_VERSION` | いいえ | Discord の利用者の一覧で bot の下に出すバージョン。Release の公開で作った image には、その Release の tag が入っている。workflow_dispatch で作った image では空になり、ソースから起動して設定しなければ値が無い。どちらの場合も何も出さない |
 
 `GET /health` は、Discord への最初の接続を終えるまでは 503 を、終えた後は 200 を返す。
 接続が切れて再接続するあいだも 200 のままで、Discord が再接続を認めない切断 (token の誤りなど) と、Discord の API が token を受け付けなくなったとき (401) は、bot が終了する。
