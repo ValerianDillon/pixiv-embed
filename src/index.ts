@@ -15,7 +15,11 @@ if (token === undefined || token === "") {
 const sessions = parseSessions(process.env.PIXIV_COOKIES);
 console.log(`pixiv のアカウントを ${sessions.length} 件読んだ`);
 
-const client = createClient({ loader: createArtworkLoader(sessions) });
+// APP_VERSION は publish-image.yml が Release の tag を image に入れたもの。workflow_dispatch の image では空、ソースから設定せずに起動したときは undefined で、どちらも表示しない。
+const client = createClient({
+  loader: createArtworkLoader(sessions),
+  version: process.env.APP_VERSION,
+});
 
 // 認証の失敗などで Gateway が再接続しないと決めた後も client.isReady() は true のままなので、
 // 終了して、動かしている環境に起動し直させる (起動し直しても直らない設定の誤りは、繰り返す終了として見える)。

@@ -15,6 +15,9 @@ COPY --chown=1000:1000 src ./src
 COPY --chown=1000:1000 package.json .
 
 ENV NODE_ENV=production
+# Release の tag。publish-image.yml が渡し、bot が利用者の一覧に出す。
+ARG APP_VERSION=""
+ENV APP_VERSION=${APP_VERSION}
 # distroless は SSL_CERT_FILE に Debian の CA 束を設定し、Bun はそこにある証明書を内蔵のルート証明書に足して信頼する。
 # 信頼するルートを Bun が内蔵する NSS のバージョンにとどめるため、空にして読ませない。
 ENV SSL_CERT_FILE=
