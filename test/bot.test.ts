@@ -21,6 +21,7 @@ import {
 } from "discord.js";
 
 import {
+  collectGroup,
   createClient,
   describeOutcome,
   EMBED_COMMAND,
@@ -422,5 +423,97 @@ describe("describeOutcome", () => {
     expect(describeOutcome({ found: 2, answered: 0, limited: 2, omitted: 0, incomplete: 0 })).toBe(
       "2 件の作品のうち、0 件に返信した。\n1 人が 1 分に出せる作品は 10 件までなので、2 件を省いた。",
     );
+  });
+});
+
+// 読んだ after ごとに、Discord と同じく新しい順でメッセージを返す偽物。
+function restWith(pages: Record<string, unknown[]>) {
+  const afters: string[] = [];
+  const rest: Pick<REST, "get"> = {
+    get: async (route, options) => {
+      expect(route).toBe("/channels/c1/messages");
+      const after = options?.query?.get("after") ?? "";
+      afters.push(after);
+      return pages[after] ?? [];
+    },
+  };
+  return { rest, afters };
+}
+
+describe("collectGroup", () => {
+  const BOT = "500";
+  const ORIGINAL = "1000";
+  const reply = (id: string, artworkId: string, over: Partial<Record<string, unknown>> = {}) => ({
+    id,
+    author: { id: BOT },
+    message_reference: { message_id: ORIGINAL },
+    components: [
+      {
+        type: ComponentType.Container,
+        components: [
+          {
+            type: ComponentType.TextDisplay,
+            content: `-# [作品](https://www.pixiv.net/artworks/${artworkId}) の続き`,
+          },
+        ],
+      },
+    ],
+    ...over,
+  });
+  const query = {
+    channelId: "c1",
+    group: { firstId: "2001", artworkId: "77" },
+    botId: BOT,
+    originalId: ORIGINAL,
+  };
+
+  test("1 通目から押された返信までの、bot が同じ元のメッセージに返した同じ作品の返信を古い順に返す", async () => {
+    const { rest, afters } = restWith({
+      "2000": [
+        reply("2009", "77"),
+        reply("2008", "77"),
+        // 別の作品、別の元のメッセージへの返信、ほかの人のメッセージ、作品 ID が前方で一致するだけの作品は除く。
+        reply("2007", "78"),
+        reply("2006", "77", { message_reference: { message_id: "1001" } }),
+        reply("2005", "77", { author: { id: "600" } }),
+        reply("2004", "770"),
+        reply("2003", "77"),
+        reply("2001", "77"),
+      ],
+    });
+    expect(await collectGroup(rest, { ...query, lastId: "2008" })).toEqual([
+      "2001",
+      "2003",
+      "2008",
+    ]);
+    expect(afters).toEqual(["2000"]);
+  });
+
+  test("100 件ずつ読み進め、押された返信より後は読まない", async () => {
+    const first = Array.from({ length: 100 }, (_, i) =>
+      reply(String(2100 - i), i % 2 === 0 ? "77" : "78"),
+    );
+    const { rest, afters } = restWith({
+      "2000": first,
+      "2100": [reply("2102", "77"), reply("2101", "77")],
+    });
+    const ids = await collectGroup(rest, { ...query, lastId: "2101" });
+    expect(ids.at(0)).toBe("2002");
+    expect(ids.at(-1)).toBe("2101");
+    expect(ids).toHaveLength(51);
+    expect(afters).toEqual(["2000", "2100"]);
+  });
+
+  test("読むのは 5 回までにする", async () => {
+    const pages: Record<string, unknown[]> = {};
+    for (let p = 0; p < 7; p += 1) {
+      const base = 2000 + p * 100;
+      pages[String(base)] = Array.from({ length: 100 }, (_, i) =>
+        reply(String(base + 100 - i), "77"),
+      );
+    }
+    const { rest, afters } = restWith(pages);
+    expect(await collectGroup(rest, { ...query, lastId: "9999" })).toHaveLength(500);
+    expect(afters).toHaveLength(5);
   });
 });
