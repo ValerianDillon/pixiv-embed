@@ -1,5 +1,5 @@
 // プロセスの中だけに置く、期限付きの保存。期限を過ぎたものは次の set か sweep で、残りは再起動で消える。
-// 作品情報とページの一覧、同じチャンネルで応えた作品、利用者ごとの回数に使い、外へは持ち出さない (docs/privacy.md)。
+// 作品情報とページの一覧と、利用者ごとの回数に使い、外へは持ち出さない (docs/privacy.md)。
 
 export class TtlCache<T> {
   private readonly entries = new Map<string, { value: T; expiresAt: number }>();

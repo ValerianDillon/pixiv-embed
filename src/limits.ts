@@ -60,29 +60,3 @@ export class UserRateLimit {
     return true;
   }
 }
-
-// 同じチャンネルで同じ作品に応えてから windowMs のあいだは、もう応えない。
-export class ChannelDedupe {
-  private readonly seen: TtlCache<true>;
-
-  constructor(windowMs: number, now: () => number = Date.now) {
-    this.seen = new TtlCache<true>(windowMs, 10_000, now);
-  }
-
-  sweep(): void {
-    this.seen.sweep();
-  }
-
-  // まだ応えていなければ記録して true を返す。
-  claim(channelId: string, artworkId: string): boolean {
-    const key = `${channelId}:${artworkId}`;
-    if (this.seen.get(key) !== undefined) return false;
-    this.seen.set(key, true);
-    return true;
-  }
-
-  // 返信できなかったときに記録を消し、次に貼られたときに応えられるようにする。
-  release(channelId: string, artworkId: string): void {
-    this.seen.delete(`${channelId}:${artworkId}`);
-  }
-}

@@ -119,6 +119,17 @@ describe("fetchImage", () => {
     expect(cancelled).toBe(false);
   });
 
+  test("本文が空の応答は省く", async () => {
+    stub.routes[`https://i.pximg.net/${IMG_PATH}`] = () =>
+      new Response("", { headers: { "Content-Type": "image/png" } });
+    let result: unknown;
+    const lines = await warningsOf(async () => {
+      result = await fetchImage(IMG_PATH, 1024);
+    });
+    expect(result).toBeNull();
+    expect(lines).toEqual(["pixiv の画像を取れない: 本文が空"]);
+  });
+
   test("Content-Length が上限を超えていれば読まずに捨てる", async () => {
     let pulls = 0;
     let cancelled = false;

@@ -24,10 +24,12 @@ import {
 } from "discord.js";
 
 import type { ArtworkLoader } from "./artwork";
-import { ChannelDedupe, UserRateLimit, WorkQueue } from "./limits";
+import { cachingFetcher } from "./imageCache";
+import { UserRateLimit, WorkQueue } from "./limits";
+import { fetchImage } from "./pximg";
 import { DELETE_BUTTON_PREFIX } from "./render";
 import type { ImageFetcher, ReplyPayload } from "./responder";
-import { buildReply } from "./responder";
+import { buildReply, MAX_IMAGE_BYTES } from "./responder";
 import { extractLinks } from "./urls";
 
 // 制限の数は、持ち主のサーバでの利用 (数人が時々貼る) に余裕を持たせた値である。
@@ -37,9 +39,7 @@ const MAX_WAITING = 20;
 // 1 人の利用者が 1 分に応えさせられる作品の数。
 const USER_LIMIT = 10;
 const USER_WINDOW_MS = 60 * 1000;
-// 同じチャンネルで同じ作品に重ねて応えない時間。作品情報の保存と同じ長さにする。
-const DEDUPE_WINDOW_MS = 10 * 60 * 1000;
-// 期限を過ぎた重複と回数の記録を捨てる間隔。記録は期限の後、最長でこの時間だけ残る (docs/privacy.md)。
+// 期限を過ぎた回数の記録を捨てる間隔。記録は期限の後、最長でこの時間だけ残る (docs/privacy.md)。
 const SWEEP_INTERVAL_MS = 60 * 1000;
 
 // メンションによる通知をすべて止め、返信先の人への通知も止める。
@@ -235,11 +235,8 @@ export function createClient(deps: BotDeps): Client {
   });
   const queue = new WorkQueue(CONCURRENCY, MAX_WAITING);
   const rate = new UserRateLimit(USER_LIMIT, USER_WINDOW_MS);
-  const dedupe = new ChannelDedupe(DEDUPE_WINDOW_MS);
-  setInterval(() => {
-    rate.sweep();
-    dedupe.sweep();
-  }, SWEEP_INTERVAL_MS).unref();
+  setInterval(() => rate.sweep(), SWEEP_INTERVAL_MS).unref();
+  const fetchImg = deps.fetchImage ?? cachingFetcher(fetchImage, MAX_IMAGE_BYTES);
 
   async function handleMessage(message: Message): Promise<void> {
     // bot、webhook、システムのメッセージと DM には応えない。DM は年齢制限を付けられないため。
@@ -277,17 +274,13 @@ export function createClient(deps: BotDeps): Client {
 
     let answered = 0;
     for (const ref of links.artworks) {
-      if (!dedupe.claim(channel.id, ref.id)) continue;
-      if (!rate.take(message.author.id)) {
-        dedupe.release(channel.id, ref.id);
-        continue;
-      }
+      if (!rate.take(message.author.id)) continue;
       let sent = false;
       try {
         // 作品の順に返信が並ぶよう、1 つのメッセージの作品は順に処理する。
         // eslint-disable-next-line no-await-in-loop
         const accepted = await queue.run(async () => {
-          const payload = await buildReply(ref, deps.loader, ctx, deps.fetchImage);
+          const payload = await buildReply(ref, deps.loader, ctx, fetchImg);
           if (payload === null) return;
           await postReply(message, replyOptions(payload));
           sent = true;
@@ -298,7 +291,6 @@ export function createClient(deps: BotDeps): Client {
         console.warn(`作品 ${ref.id} に返信できない (${errorName(error)})`);
       } finally {
         if (sent) answered += 1;
-        else dedupe.release(channel.id, ref.id);
       }
     }
 
