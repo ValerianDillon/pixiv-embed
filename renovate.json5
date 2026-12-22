@@ -16,9 +16,16 @@
       token: "{{ secrets.TAKUMI_GUARD_TOKEN }}",
     },
   ],
-  schedule: ["* 0-8 * * 1"],
+  // 月曜の 0〜8 時台と、土日の終日 (JST)。
+  // platformAutomerge が false のグループは Renovate が自分で merge し、その merge も通常は予定の中の実行に限られる
+  // (Dependency Dashboard から手で動かした実行を除く)。
+  // 検査が通った後の実行が予定の中に来るように、土日を入れる。
+  schedule: ["* 0-8 * * 1", "* * * * 0,6"],
+  // 既定の true では、開いている PR のブランチが予定の外でも更新され、そのたびに CI が動く。
+  updateNotScheduled: false,
   lockFileMaintenance: { enabled: false },
-  vulnerabilityAlerts: { minimumGroupSize: 1 },
+  // 脆弱性の修正は、待ち時間を置かずに PR になる。公開直後のバージョンを読まずに取り込まないよう、人が merge する。
+  vulnerabilityAlerts: { minimumGroupSize: 1, automerge: false },
   semanticCommits: "enabled",
   labels: ["dependencies"],
   customManagers: [
@@ -33,17 +40,27 @@
     },
   ],
   packageRules: [
-    // 供給網対策のクールダウン
+    // 供給網対策のクールダウン。更新する依存だけに掛かり、それが bun.lock に取り込む推移的な依存には掛からない。
     {
       matchUpdateTypes: ["major", "minor", "patch", "digest", "pinDigest"],
       minimumReleaseAge: "3 days",
     },
+    // major は CI で見つけにくい挙動の変化を含みうるので、人が読んで merge する。
+    {
+      matchUpdateTypes: ["minor", "patch", "digest", "pinDigest"],
+      automerge: true,
+      automergeStrategy: "merge-commit",
+    },
+    // separateMajorMinor が false の 3 つのグループ (bun、oxc、zizmor) は、自動の merge を待つ PR に後から major が加わりうる。
+    // GitHub の auto-merge は一度付くと Renovate が外さないので、platformAutomerge を false にし、
+    // Renovate が実行のたびに今の中身で判定し直して merge する。
     // bun 本体 (mise.toml)、Dockerfile のイメージ、型定義は、試験と本番のバージョンを揃えるため同じ PR で上げる
     {
       groupName: "bun toolchain",
       groupSlug: "bun-toolchain",
       matchDepNames: ["bun", "oven/bun", "@types/bun"],
       separateMajorMinor: false,
+      platformAutomerge: false,
     },
     // oxlint / oxfmt / oxlint-tsgolint は同じ oxc リリース列で動くので揃えて上げる
     {
@@ -51,6 +68,7 @@
       groupSlug: "oxc-toolchain",
       matchDepNames: ["oxlint", "oxfmt", "oxlint-tsgolint"],
       separateMajorMinor: false,
+      platformAutomerge: false,
     },
     {
       groupName: "zizmor",
@@ -58,11 +76,24 @@
       matchPackageNames: ["ghcr.io/zizmorcore/zizmor", "zizmorcore/zizmor-action"],
       minimumGroupSize: 2,
       separateMajorMinor: false,
+      platformAutomerge: false,
     },
     {
       matchPackageNames: ["ghcr.io/zizmorcore/zizmor"],
       minimumReleaseAge: null,
       pinDigests: false,
+    },
+    // GitHub Actions の digest だけが変わるのは、同じタグが別の commit に付け替えられたときである。
+    // Renovate は付け替えの日時を取得できず、付け替えの直後でも待ち時間を通りうるので、人が中身を読んで merge する。
+    // PR の中に automerge でない更新が 1 つでもあると全体が自動で merge されないので、ほかの更新とは PR を分ける。
+    // zizmor-action も分けるため、zizmor のグループより後に置き、minimumGroupSize を戻す。
+    {
+      groupName: "GitHub Actions digest",
+      groupSlug: "github-actions-digest",
+      matchManagers: ["github-actions"],
+      matchUpdateTypes: ["digest", "pinDigest"],
+      minimumGroupSize: 1,
+      automerge: false,
     },
   ],
 }

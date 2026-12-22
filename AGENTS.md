@@ -57,4 +57,4 @@ docker build -t pixiv-embed:local .   # Release で公開するのと同じイ�
 
 - `main` への直接の commit は lefthook が止める。ブランチを切って PR にする。
 - commit の件名、PR のタイトルと本文は日本語で書く。
-- Renovate の PR は `renovate.json5` の設定で作られる。タイトルや本文を変えたいときは PR ではなく `renovate.json5` を変える。major を含む PR は人が読んで merge する。
+- Renovate の PR は `renovate.json5` の設定で作られる。タイトルや本文を変えたいときは PR ではなく `renovate.json5` を変える。minor、patch、digest の更新だけの PR は、必須の検査 (`check`、`actions-security`、`docker-build`) が通ると自動で merge される。それ以外の PR (major を含むもの、脆弱性アラートから作られたもの、バージョンの固定、GitHub Actions や bun のイメージの digest だけの更新) は人が読んで merge する。
