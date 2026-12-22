@@ -7,6 +7,15 @@
     ":semanticCommitTypeAll(build)",
   ],
   timezone: "Asia/Tokyo",
+  // .npmrc で取得元を Takumi Guard に固定しているので、Mend の Renovate にも認証を渡す。
+  // Mend に TAKUMI_GUARD_TOKEN が無いと、Renovate は設定の誤りとして止まる。
+  hostRules: [
+    {
+      matchHost: "https://npm.flatt.tech/",
+      hostType: "npm",
+      token: "{{ secrets.TAKUMI_GUARD_TOKEN }}",
+    },
+  ],
   schedule: ["* 0-8 * * 1"],
   lockFileMaintenance: { enabled: false },
   vulnerabilityAlerts: { minimumGroupSize: 1 },
