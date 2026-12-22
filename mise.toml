@@ -1,5 +1,5 @@
 [tools]
-bun = "1.4.5"
+bun = "1.5.0"
 
 # TypeScript の側のコマンドは package.json の scripts が持ち、ここではそれを呼ぶだけにする。
 [tasks.check]
