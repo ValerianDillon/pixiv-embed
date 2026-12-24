@@ -6,14 +6,13 @@ import type { Artwork, ArtworkLoader } from "./artwork";
 import type { FetchedImage } from "./pximg";
 import { fetchImage } from "./pximg";
 import type { ReplyInput } from "./render";
-import type { ReplyGroup } from "./render";
 import {
-  buildContinuationComponents,
-  buildReplyComponents,
-  buildTailComponents,
+  continuationBody,
   MAX_IMAGES,
+  replyBody,
   selectImages,
   showsFullContent,
+  tailBody,
 } from "./render";
 import type { ArtworkRef } from "./urls";
 
@@ -28,12 +27,11 @@ export interface ChannelContext {
   ageRestricted: () => Promise<boolean>;
   // bot がこのチャンネルでファイルを添付できるか。
   canAttach: boolean;
-  // 返信を出させた人 (URL を貼った人か、メニューのコマンドを使った人) の利用者 ID。
-  posterId: string;
 }
 
+// 返信 1 通の中身。削除のボタンは含まない。どの返信に付けるかは、送る側が決める。
 export interface ReplyPayload {
-  components: APIMessageTopLevelComponent[];
+  body: APIMessageTopLevelComponent;
   files: FetchedImage[];
 }
 
@@ -54,8 +52,8 @@ export interface Reply extends ReplyPayload {
   nextContinuation: () => Promise<ContinuationStep>;
   // まだ続きがあるか。続きの画像を取る前に送信の権限を確認するために使う。
   hasMoreContinuations: () => boolean;
-  // 続きを送り終える前に止めたときに、最後に送る短い返信 (まとめて消す削除のボタンを付ける)。
-  tailComponents: (group: ReplyGroup) => APIMessageTopLevelComponent[];
+  // 続きを送り終える前に止めたときに、最後に送る短い返信。
+  tail: APIMessageTopLevelComponent;
 }
 
 // artwork は、その画像を出す返信に使う作品情報である。取得そのものには使わない (src/imageCache.ts)。
@@ -94,7 +92,7 @@ async function compose(
 ): Promise<Reply> {
   // ページの数で区切らない。選ぶページは pixiv の一覧と作品のページ数を超えない (selectImages)。
   // 持ち主が、ページの多い作品はまれと見て、すべてのページを出すことを選んだ。
-  const selection = selectImages(artwork.illust, artwork.pages, ref.page, Number.POSITIVE_INFINITY);
+  const selection = selectImages(artwork.illust, artwork.pages, ref.page);
   let imagesWithheld: ReplyInput["imagesWithheld"] = null;
   if (!showsFullContent(artwork.illust, adult)) imagesWithheld = "age";
   else if (!ctx.canAttach) imagesWithheld = "permission";
@@ -106,7 +104,6 @@ async function compose(
     selection: { ...selection, paths: first.attempted },
     attachedNames: first.files.map((f) => f.name),
     imagesWithheld,
-    posterId: ctx.posterId,
     continued: packer.hasMore(),
   };
   // 続きは 1 通目と同じ作品情報から選んだ画像を載せる。作品情報を読み直さないのは、読み直した一覧で選び直すと、
@@ -126,10 +123,9 @@ async function compose(
       done: false,
       part: {
         payload: {
-          components: buildContinuationComponents(
+          body: continuationBody(
             artwork.illust,
             batch.files.map((f) => f.name),
-            ctx.posterId,
           ),
           files: batch.files,
         },
@@ -143,12 +139,12 @@ async function compose(
     imagesWithheld !== null ||
     (!selection.gaps && selection.paths.length === expected && first.missing === 0);
   return {
-    components: buildReplyComponents(input, adult),
+    body: replyBody(input, adult),
     files: first.files,
     complete,
     nextContinuation,
     hasMoreContinuations: () => !stopped && packer.hasMore(),
-    tailComponents: (group) => buildTailComponents(artwork.illust, ctx.posterId, group),
+    tail: tailBody(artwork.illust),
   };
 }
 
