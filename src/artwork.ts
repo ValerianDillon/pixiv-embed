@@ -1,6 +1,6 @@
 // 作品情報とページの一覧を、保存を通して取る。
 
-import { TtlCache } from "./cache";
+import { monotonicNow, TtlCache } from "./cache";
 import type { FetchResult, IllustBody, PageBody, Session } from "./pixiv";
 import { fetchIllust, fetchPages } from "./pixiv";
 
@@ -38,7 +38,7 @@ const defaultFetchers: Fetchers = { fetchIllust, fetchPages };
 export function createArtworkLoader(
   sessions: Session[],
   fetchers: Fetchers = defaultFetchers,
-  now: () => number = Date.now,
+  now: () => number = monotonicNow,
 ): ArtworkLoader {
   const artworks = new TtlCache<Artwork>(TTL_MS, MAX_ENTRIES, now);
   // 同じ作品を並行して求められたら、取得中のものを共有する。別々に取ると、先に始めた取得が後から終わり、その間に

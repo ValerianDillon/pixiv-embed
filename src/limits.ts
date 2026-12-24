@@ -1,6 +1,6 @@
 // 負荷と送信の制限。サーバの参加者は誰でも URL を貼れるので、連投で bot を動かす環境からの pixiv への取得と Discord への送信を繰り返し起こさせないため。
 
-import { TtlCache } from "./cache";
+import { monotonicNow, TtlCache } from "./cache";
 
 // 作品 1 件に応える処理 (pixiv への取得、画像の取得、Discord への送信) を 1 単位とし、同時に動かす数と待たせる数を区切る。
 // 送信の完了までを 1 単位に含めるので、discord.js の REST の順番待ち (件数に上限が無い) に、取得した画像を抱えた送信が積み上がらない。
@@ -40,7 +40,7 @@ export class UserRateLimit {
   constructor(
     private readonly limit: number,
     private readonly windowMs: number,
-    private readonly now: () => number = Date.now,
+    private readonly now: () => number = monotonicNow,
   ) {
     // 利用者の数だけ増えるので、上限を置く。上限を超えて捨てられた利用者は、制限が緩むだけである。
     this.hits = new TtlCache<number[]>(windowMs, 10_000, now);
