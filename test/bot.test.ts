@@ -211,9 +211,9 @@ describe("postReply", () => {
   });
 
   test("短い送信の制限による待ちと送り直しが続いても、締め切りで見切り、その後は送り直さない", async () => {
-    const { client, bodies } = clientOf(429, { "Retry-After": "0.1" });
+    const { client, bodies } = clientOf(429, { "Retry-After": "0.01" });
     const started = performance.now();
-    const error = await postReply(messageOf(client), TEXT_ONLY, 350).catch(
+    const error = await postReply(messageOf(client), TEXT_ONLY, 200).catch(
       (caught: unknown) => caught,
     );
     // 締め切りの後、待ちの 1 回分で終わる。
@@ -222,7 +222,8 @@ describe("postReply", () => {
     // 締め切りの前に送り直しを重ねても、締め切りは延びない。
     expect(bodies.length).toBeGreaterThanOrEqual(2);
     const sent = bodies.length;
-    await Bun.sleep(500);
+    // discord.js は Retry-After に 50 ms を足して待つので、送り直しの間隔は約 60 ms である。その 3 回分を待つ。
+    await Bun.sleep(200);
     expect(bodies).toHaveLength(sent);
   });
 
