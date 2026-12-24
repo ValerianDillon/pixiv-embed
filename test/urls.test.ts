@@ -44,7 +44,7 @@ describe("extractLinks", () => {
     ["招待リンクはほかのリンクとして数える", "discord.gg/abc", true],
     ["招待リンクはほかのリンクとして数える", "Discord.GG/abc", true],
     ["招待リンクはほかのリンクとして数える", "discord.com/invite/abc", true],
-    ["招待コードが無ければ数えない", "discord.gg のサーバ", false],
+    ["host の後ろに / が無ければ数えない", "discord.gg のサーバ", false],
   ])("https の無い Discord の%s: %s", (_name, text, hasOtherLinks) => {
     expect(extractLinks(`https://www.pixiv.net/artworks/1 ${text}`)).toEqual({
       artworks: [{ id: "1", page: null }],
@@ -115,6 +115,7 @@ describe("extractLinks", () => {
       "```js\na || b\n```\n||https://www.pixiv.net/artworks/6||",
       "`a || b` ||https://www.pixiv.net/artworks/6||",
       "``fetch(`https://www.pixiv.net/artworks/6`)``",
+      // 長いコードの後でも、スポイラーの位置がずれない。
       `\`${"a".repeat(200)}\` ||https://www.pixiv.net/artworks/6||`,
     ]) {
       expect(extractLinks(content)).toEqual({ artworks: [], hasOtherLinks: true, omitted: 0 });

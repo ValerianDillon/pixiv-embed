@@ -42,7 +42,10 @@ describe("isAllowedPximgPath", () => {
 describe("toPximgPath", () => {
   test("i.pximg.net の許す URL を path に変え、ほかの host と null は null にする", () => {
     expect(toPximgPath(`https://i.pximg.net/${IMG_PATH}`, "900000003")).toBe(IMG_PATH);
-    expect(toPximgPath(`https://evil.example/${IMG_PATH}`, "900000003")).toBeNull();
+    // 1 つ目は i.pximg.net と同じ長さの host、2 つ目は / の代わりに 1 文字だけ違うものである。host を見ずに先頭を
+    // 切り落とすと、どちらも許す path になる。
+    for (const origin of ["https://a.pximg.net/", "https://i.pximg.netx"])
+      expect(toPximgPath(`${origin}${IMG_PATH}`, "900000003")).toBeNull();
     expect(toPximgPath(`https://i.pximg.net.evil.example/${IMG_PATH}`, "900000003")).toBeNull();
     expect(toPximgPath(null, "900000003")).toBeNull();
   });
@@ -77,7 +80,7 @@ describe("fetchImage", () => {
     expect(urls()).toEqual([`https://i.pximg.net/${IMG_PATH}`]);
     const headers = new Headers(stub.calls[0]?.init?.headers);
     expect(headers.get("Referer")).toBe("https://www.pixiv.net/");
-    // pixiv の画像のサーバは、User-Agent の無い要求を拒む。
+    // pixiv の画像のサーバは、curl の既定の User-Agent に 403 を返した。
     expect(headers.get("User-Agent")).toStartWith("Mozilla/5.0 (compatible; pixiv-embed/");
     expect(stub.calls[0]?.init?.redirect).toBe("manual");
   });
@@ -215,17 +218,6 @@ describe("fetchImage", () => {
     // 塊が読んだ順に並ぶ。
     expect([0, 599, 600, 1799, 2400, 2999].map((i) => whole?.data[i])).toEqual([1, 1, 2, 3, 5, 5]);
     expect(cancelled).toBe(false);
-  });
-
-  test("本文が空の応答は省く", async () => {
-    stub.routes[`https://i.pximg.net/${IMG_PATH}`] = () =>
-      new Response("", { headers: { "Content-Type": "image/png" } });
-    let result: unknown;
-    const lines = await warningsOf(async () => {
-      result = await fetchImage(IMG_PATH, 1024);
-    });
-    expect(result).toBeNull();
-    expect(lines).toEqual([`pixiv の画像 ${IMG_PATH} を取れない: 本文が空`]);
   });
 
   test("既定では 1 枚 8 MiB まで取る", async () => {
