@@ -147,7 +147,7 @@ export async function postReply(
   timeoutMs: number = SEND_TIMEOUT_MS,
 ): Promise<string> {
   const payload = MessagePayload.create(message, options, {
-    reply: { messageReference: message, failIfNotExists: message.client.options.failIfNotExists },
+    reply: { messageReference: message, failIfNotExists: options.failIfNotExists },
   });
   const { body, files } = await payload.resolveBody().resolveFiles();
   // AbortSignal.timeout を使わず、送り終えたらタイマーを止める。AbortSignal.timeout では、送り終えた本文 (画像) が締め切り
@@ -201,13 +201,18 @@ function errorName(error: unknown): string {
 const DENIED_CODES = new Set(["50001", "50013"]);
 
 // 続きを送り終える前に止めた作品に、削除のボタンを付けた短い返信を送る。失敗しても作品の返信は送れているので、記録だけする。
+// 元のメッセージが消されていても送る。消されたために続きを止めたときに、送った返信を消す手段が無くなるため。このとき Discord は、
+// 返信ではない普通のメッセージとして送るので、deleteButton は元のメッセージの ID を持つものにする。
 async function postTail(
   message: Message,
   body: APIMessageTopLevelComponent,
   deleteButton: APIMessageTopLevelComponent,
 ): Promise<void> {
   try {
-    await postReply(message, replyOptions({ body, files: [] }, deleteButton));
+    await postReply(message, {
+      ...replyOptions({ body, files: [] }, deleteButton),
+      failIfNotExists: false,
+    });
     tally("tail.sent");
   } catch (error) {
     tally("tail.failed");
@@ -281,11 +286,11 @@ async function handleDelete(interaction: ButtonInteraction): Promise<void> {
   }
   await interaction.deferUpdate();
   const { channelId, id: pressedId } = interaction.message;
-  const originalId = interaction.message.reference?.messageId;
+  const originalId = target.group?.originalId ?? interaction.message.reference?.messageId;
   let others: string[] = [];
   // 押された返信は、ほかの返信をすべて見つけて消せたときだけ消す。作品の返信で削除のボタンを持つのは押された返信だけ
   // なので、残りを消せないまま消すと、利用者が残りを消す手段が無くなる。
-  // 返信先を読めない (元のメッセージへの参照が無い) ときは、まとめて消す範囲を決められないので、探せなかったとする。
+  // 元のメッセージの ID が、ボタンにも、押された返信の返信先にも無いときは、まとめて消す範囲を決められないので、探せなかったとする。
   let found = target.group === null;
   if (target.group !== null && originalId !== undefined) {
     try {
@@ -437,13 +442,14 @@ function trackPermissions(
 // 1 作品への返信の結果。partial は、1 通目は送ったが、出すはずの画像を出し切れなかったもの。画像を出さないと決めた返信は、処理のあいだに添付の権限を外された場合を除いて complete とする。
 type Delivery = "none" | "partial" | "complete";
 
-// 1 通目に続く返信を順に送り、最後の 1 通に groupButton (1 通目からまとめて消すボタン) を付ける。続きの画像をすべて出せたら true を返す。
+// 1 通目に続く返信を順に送り、最後の 1 通に、1 通目からまとめて消すボタンを付ける。続きの画像をすべて出せたら true を返す。
 // 1 通目と同じ作業の枠の中で呼ぶ。枠を空けると、続きの画像を抱えた送信が枠の数を超えて積み上がるため。
 async function sendContinuations(
   message: Message<true>,
   ref: ArtworkRef,
   reply: Reply,
-  groupButton: APIMessageTopLevelComponent,
+  requesterId: string,
+  firstId: string,
   permissions: LivePermissions,
 ): Promise<boolean> {
   let complete = true;
@@ -472,7 +478,10 @@ async function sendContinuations(
       }
       const last = !reply.hasMoreContinuations();
       // eslint-disable-next-line no-await-in-loop
-      await postReply(message, replyOptions(part.payload, last ? groupButton : null));
+      await postReply(
+        message,
+        replyOptions(part.payload, last ? deleteRow(requesterId, { firstId }) : null),
+      );
       tally("continuation.sent");
       buttonPlaced = last;
     }
@@ -486,8 +495,13 @@ async function sendContinuations(
   // 続きを送り終える前に止めたときは、削除のボタンを付けた短い返信を最後に送る。送れなければ (送信の権限が無い
   // チャンネルには送信を試みない)、送った返信はメッセージの管理の権限を持つ人が Discord の画面から消す。
   if (!buttonPlaced) {
-    if (!denied && permissions.canSend(false)) await postTail(message, reply.tail, groupButton);
-    else tally("tail.skipped");
+    if (!denied && permissions.canSend(false)) {
+      await postTail(
+        message,
+        reply.tail,
+        deleteRow(requesterId, { firstId, originalId: message.id }),
+      );
+    } else tally("tail.skipped");
   }
   return complete;
 }
@@ -605,13 +619,7 @@ export function createClient(deps: BotDeps): Client {
       tally("reply.sent");
       const allSent =
         !continued ||
-        (await sendContinuations(
-          message,
-          ref,
-          reply,
-          deleteRow(requesterId, { firstId }),
-          permissions,
-        ));
+        (await sendContinuations(message, ref, reply, requesterId, firstId, permissions));
       // 処理の始めには添付できたのに外された作品は、画像を出さないと決めた返信でも出し切れなかったとする。
       const attachLost = permissions.couldAttachAtStart && !canAttach;
       return allSent && reply.complete && !attachLost ? "complete" : "partial";

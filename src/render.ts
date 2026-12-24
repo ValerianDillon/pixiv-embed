@@ -20,6 +20,8 @@ export const DELETE_BUTTON_PREFIX = "pixiv-embed:delete:";
 // 複数の返信に分けた作品の、まとめて消す範囲の始まり。
 export interface ReplyGroup {
   firstId: string;
+  // 作品の返信が返信している、元のメッセージ。押された返信から読めるときは省く。
+  originalId?: string;
 }
 
 export interface DeleteTarget {
@@ -32,11 +34,14 @@ const SNOWFLAKE = /^\d{1,20}$/;
 // custom_id から、押せる人と消す範囲を読む。形が違えば null を返す。
 export function parseDeleteId(customId: string): DeleteTarget | null {
   if (!customId.startsWith(DELETE_BUTTON_PREFIX)) return null;
-  const [posterId = "", firstId, ...rest] = customId.slice(DELETE_BUTTON_PREFIX.length).split(":");
+  const [posterId = "", firstId, originalId, ...rest] = customId
+    .slice(DELETE_BUTTON_PREFIX.length)
+    .split(":");
   if (!SNOWFLAKE.test(posterId) || rest.length > 0) return null;
   if (firstId === undefined) return { posterId, group: null };
   if (!SNOWFLAKE.test(firstId)) return null;
-  return { posterId, group: { firstId } };
+  if (originalId === undefined) return { posterId, group: { firstId } };
+  return SNOWFLAKE.test(originalId) ? { posterId, group: { firstId, originalId } } : null;
 }
 
 const NAMED_ENTITIES: Record<string, string> = {
@@ -276,7 +281,6 @@ export function deleteRow(
   posterId: string,
   group: ReplyGroup | null = null,
 ): APIMessageTopLevelComponent {
-  const suffix = group === null ? "" : `:${group.firstId}`;
   return {
     type: ComponentType.ActionRow,
     components: [
@@ -284,7 +288,9 @@ export function deleteRow(
         type: ComponentType.Button,
         style: ButtonStyle.Secondary,
         label: "削除",
-        custom_id: `${DELETE_BUTTON_PREFIX}${posterId}${suffix}`,
+        custom_id: [`${DELETE_BUTTON_PREFIX}${posterId}`, group?.firstId, group?.originalId]
+          .filter((part) => part !== undefined)
+          .join(":"),
       },
     ],
   };

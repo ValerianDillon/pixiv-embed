@@ -513,7 +513,7 @@ const row = (customId: string): APIMessageTopLevelComponent => ({
 });
 
 describe("削除のボタン", () => {
-  test("まとめて消すボタンには、1 通目の返信の ID を付け、読み戻せる", () => {
+  test("まとめて消すボタンには、1 通目の返信と、渡されたときは元のメッセージの ID を付け、読み戻せる", () => {
     const group = { firstId: "1300000000000000001" };
     expect(deleteRow("42")).toEqual(row("pixiv-embed:delete:42"));
     expect(deleteRow("42", group)).toEqual(row("pixiv-embed:delete:42:1300000000000000001"));
@@ -522,6 +522,10 @@ describe("削除のボタン", () => {
       posterId: "42",
       group,
     });
+    const withOriginal = { ...group, originalId: "1300000000000000000" };
+    const id = "pixiv-embed:delete:42:1300000000000000001:1300000000000000000";
+    expect(deleteRow("42", withOriginal)).toEqual(row(id));
+    expect(parseDeleteId(id)).toEqual({ posterId: "42", group: withOriginal });
   });
 
   test("形の違う custom_id は読まない", () => {
@@ -532,7 +536,8 @@ describe("削除のボタン", () => {
       "pixiv-embed:delete:42x",
       "pixiv-embed:delete:x42",
       "pixiv-embed:delete:42:x",
-      "pixiv-embed:delete:42:1:2",
+      "pixiv-embed:delete:42:1:x",
+      "pixiv-embed:delete:42:1:2:3",
     ])
       expect(parseDeleteId(id)).toBeNull();
   });

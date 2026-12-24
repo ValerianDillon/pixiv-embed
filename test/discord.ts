@@ -100,6 +100,9 @@ export class FakeDiscord {
   nsfw = false;
   // チャンネルにあるメッセージ (古い順)。
   history: { id: string; author: { id: string } }[] = [];
+  // 元のメッセージが消された。Discord の文書では、fail_if_not_exists を無効にしない返信はエラーになり、無効にした返信は
+  // 普通のメッセージになる。
+  originalDeleted = false;
   // 要求ごとに応答を差し替えるか、返すのを待たせる。undefined を返した要求には、成功の応答を返す。
   answer: (request: Sent) => Answer | undefined | Promise<undefined> = () => undefined;
   private nextId = Number(FIRST_REPLY);
@@ -174,7 +177,7 @@ export class FakeDiscord {
     return response as unknown as Awaited<ReturnType<MakeRequest>>;
   }
 
-  private success({ method, path }: Sent): Answer {
+  private success({ method, path, body }: Sent): Answer {
     if (method === "DELETE" || path.includes("/callback")) return { status: 204 };
     if (method === "GET") {
       const [, query] = path.split("/messages?");
@@ -183,6 +186,9 @@ export class FakeDiscord {
         ? { status: 200, body: { type: ChannelType.PublicThread, parent_id: CHANNEL } }
         : { status: 200, body: { type: ChannelType.GuildText, nsfw: this.nsfw } };
     }
+    const reference = body.message_reference as { fail_if_not_exists?: boolean } | undefined;
+    if (this.originalDeleted && reference !== undefined && reference.fail_if_not_exists !== false)
+      return { status: 400, body: { code: 50035, message: "Invalid Form Body" } };
     const id = String(this.nextId);
     if (method === "POST") this.nextId += 1;
     return { status: 200, body: message(id, "", BOT) };

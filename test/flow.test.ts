@@ -50,6 +50,8 @@ const adultArtworks = Object.fromEntries(
 );
 const single = `pixiv-embed:delete:${POSTER}`;
 const grouped = `${single}:${FIRST_REPLY}`;
+// 続きを止めたときの短い返信のボタン。返信先を読めなくても消せるよう、元のメッセージの ID も持つ。
+const groupedTail = `${grouped}:${ORIGINAL}`;
 
 const image = (path: string) => ({
   name: path.slice(path.lastIndexOf("/") + 1),
@@ -418,7 +420,7 @@ describe("年齢制限のある作品", () => {
     await discord.settle();
     expect(discord.suppressed()).toBe(false);
     expect(discord.replies().map((r) => r.files.length)).toEqual([10, 0]);
-    expect(buttonOf(discord.replies()[1])).toBe(grouped);
+    expect(buttonOf(discord.replies()[1])).toBe(groupedTail);
   });
 });
 
@@ -491,7 +493,7 @@ describe("続きの返信", () => {
     expect(discord.suppressed()).toBe(false);
     expect(discord.replies().map((r) => [r.files.length, buttonOf(r)])).toEqual([
       [10, null],
-      [0, grouped],
+      [0, groupedTail],
     ]);
     expect(textOf(discord.replies()[1])).toContain("すべては出せなかった");
   });
@@ -522,6 +524,36 @@ describe("続きの返信", () => {
     discord.post(MANY);
     await discord.settle();
     expect(discord.replies()).toHaveLength(1);
+  });
+
+  test("続きを送るあいだに元のメッセージが消されても、送った返信をまとめて消せるボタンを残す", async () => {
+    const discord = new FakeDiscord({ load: async () => artworkOf(25) });
+    discord.answer = () => {
+      // 2 通目を送った後に消される。
+      if (discord.replies().length === 3) discord.originalDeleted = true;
+      return undefined;
+    };
+    const lines = await warningsOf(async () => {
+      discord.post(MANY);
+      await discord.settle();
+    });
+    expect(lines).toEqual(["作品 900000002 に続きの返信を送れない (50035)"]);
+    const button = buttonOf(discord.replies()[3]);
+    expect(discord.replies().map(buttonOf)).toEqual([null, null, grouped, groupedTail]);
+
+    // ボタンの返信は、元のメッセージへの参照の無い普通のメッセージになっている。
+    const tail = botReply("5000000000000004", null);
+    discord.history = [
+      botReply(FIRST_REPLY),
+      botReply("5000000000000002"),
+      // ほかのメッセージへの返信。
+      botReply("5000000000000003", "4001"),
+      tail,
+    ];
+    discord.press(button ?? "", POSTER, 0n, tail);
+    await discord.settle();
+    expect(discord.deleted()).toEqual([FIRST_REPLY, "5000000000000002", tail.id]);
+    expect(followUps(discord)).toEqual([]);
   });
 
   test("続きの送信を、権限の不足で Discord が拒否したら終え、ほかの失敗ならボタンの返信を送る", async () => {
@@ -767,7 +799,9 @@ describe("メニューのコマンドの返信", () => {
       discord.command(MANY);
       await discord.settle();
     });
-    expect(buttonOf(discord.replies()[2])).toBe(`pixiv-embed:delete:${OTHER}:${FIRST_REPLY}`);
+    expect(buttonOf(discord.replies()[2])).toBe(
+      `pixiv-embed:delete:${OTHER}:${FIRST_REPLY}:${ORIGINAL}`,
+    );
   });
 
   test("同じメッセージに返信している途中なら、返信を重ねずに、終わってから使うよう伝える", async () => {
