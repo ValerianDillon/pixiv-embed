@@ -37,7 +37,7 @@ import { cachingFetcher } from "./imageCache";
 import { UserRateLimit, WorkQueue } from "./limits";
 import { fetchImage } from "./pximg";
 import type { ReplyGroup } from "./render";
-import { DELETE_BUTTON_PREFIX, deleteRow, parseDeleteId, withDeleteRow } from "./render";
+import { DELETE_BUTTON_PREFIX, deleteRow, parseDeleteId } from "./render";
 import type { ImageFetcher, ReplyPayload } from "./responder";
 import { buildReply, MAX_IMAGE_BYTES } from "./responder";
 import { tally } from "./stats";
@@ -106,9 +106,13 @@ export async function fetchAgeRestricted(
   }
 }
 
-export function replyOptions(payload: ReplyPayload): MessageReplyOptions {
+// 返信 1 通。deleteButton は削除のボタンの行で、付けない返信では null。
+export function replyOptions(
+  payload: ReplyPayload,
+  deleteButton: APIMessageTopLevelComponent | null,
+): MessageReplyOptions {
   return {
-    components: payload.components,
+    components: deleteButton === null ? [payload.body] : [payload.body, deleteButton],
     // 複製せずに、取った画像の領域をそのまま渡す。
     files: payload.files.map((f) => ({
       attachment: Buffer.from(f.data.buffer, f.data.byteOffset, f.data.byteLength),
@@ -192,10 +196,11 @@ const DENIED_CODES = new Set(["50001", "50013"]);
 // 続きを送り終える前に止めた作品に、削除のボタンを付けた短い返信を送る。失敗しても作品の返信は送れているので、記録だけする。
 async function postTail(
   message: Message,
-  components: APIMessageTopLevelComponent[],
+  body: APIMessageTopLevelComponent,
+  deleteButton: APIMessageTopLevelComponent,
 ): Promise<void> {
   try {
-    await postReply(message, replyOptions({ components, files: [] }));
+    await postReply(message, replyOptions({ body, files: [] }, deleteButton));
     tally("tail.sent");
   } catch (error) {
     tally("tail.failed");
@@ -505,7 +510,6 @@ export function createClient(deps: BotDeps): Client {
           const ctx = {
             ageRestricted: () => fetchAgeRestricted(client.rest, message.channelId),
             canAttach: canAttachNow(),
-            posterId: requesterId,
           };
           const reply = await buildReply(ref, deps.loader, ctx, fetchImg);
           if (reply === null) {
@@ -527,13 +531,10 @@ export function createClient(deps: BotDeps): Client {
           // 1 通目の画像は、送った後に参照を残さない。続きを送るあいだも持ち続けないため。
           const firstId = await postReply(
             message,
-            replyOptions({
-              components: withDeleteRow(
-                reply.components,
-                buttonPlaced ? deleteRow(requesterId) : null,
-              ),
-              files: reply.files.splice(0),
-            }),
+            replyOptions(
+              { body: reply.body, files: reply.files.splice(0) },
+              buttonPlaced ? deleteRow(requesterId) : null,
+            ),
           );
           sent = true;
           tally("reply.sent");
@@ -562,15 +563,8 @@ export function createClient(deps: BotDeps): Client {
                 break;
               }
               const last = !reply.hasMoreContinuations();
-              const { components, files } = part.payload;
               // eslint-disable-next-line no-await-in-loop
-              await postReply(
-                message,
-                replyOptions({
-                  components: withDeleteRow(components, last ? groupRow : null),
-                  files,
-                }),
-              );
+              await postReply(message, replyOptions(part.payload, last ? groupRow : null));
               tally("continuation.sent");
               buttonPlaced = last;
             }
@@ -581,8 +575,7 @@ export function createClient(deps: BotDeps): Client {
             // 続きを送り終える前に止めたときは、削除のボタンを付けた短い返信を最後に送る。送れなければ (送信の権限が無い
             // チャンネルには送信を試みない)、送った返信はメッセージの管理の権限を持つ人が Discord の画面から消す。
             if (!buttonPlaced) {
-              if (!denied && canSendNow(false))
-                await postTail(message, reply.tailComponents({ firstId }));
+              if (!denied && canSendNow(false)) await postTail(message, reply.tail, groupRow);
               else tally("tail.skipped");
             }
           }
