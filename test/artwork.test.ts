@@ -81,6 +81,13 @@ describe("作品情報の保存", () => {
     expect(count.pages).toBe(0);
   });
 
+  test("別の作品を保存しても、前の作品の保存を残す", async () => {
+    const { fetchers, count } = fakeFetchers(() => ({ ok: true, body: ugoira }));
+    const loader = createArtworkLoader([], fetchers);
+    for (const id of ["900000001", "900000002", "900000001"]) await loader.load(id);
+    expect(count.illust).toBe(2);
+  });
+
   test("取得に失敗した作品情報は保存せず、次は取り直す", async () => {
     const { fetchers, count } = fakeFetchers(() => ({ ok: false, message: "HTTP 404" }));
     const loader = createArtworkLoader([], fetchers);
@@ -89,13 +96,16 @@ describe("作品情報の保存", () => {
     expect(count.illust).toBe(2);
   });
 
-  test("公開範囲が全体公開でない作品は、取れても返さず、保存もしない", async () => {
-    const { fetchers, count } = fakeFetchers(() => ({ ok: true, body: { ...tall, restrict: 1 } }));
-    const loader = createArtworkLoader([], fetchers);
-    expect(await loader.load("900000003")).toBeNull();
-    expect(await loader.load("900000003")).toBeNull();
-    expect(count).toEqual({ illust: 2, pages: 0 });
-  });
+  test.each([1, 2])(
+    "公開範囲が全体公開でない作品 (restrict %d) は、取れても返さず、保存もしない",
+    async (restrict) => {
+      const { fetchers, count } = fakeFetchers(() => ({ ok: true, body: { ...tall, restrict } }));
+      const loader = createArtworkLoader([], fetchers);
+      expect(await loader.load("900000003")).toBeNull();
+      expect(await loader.load("900000003")).toBeNull();
+      expect(count).toEqual({ illust: 2, pages: 0 });
+    },
+  );
 
   test("画像の URL が欠けた作品情報とページの一覧は使うが保存しない", async () => {
     const missing = { ...tall, urls: { regular: null } };
@@ -132,33 +142,18 @@ describe("作品情報の保存", () => {
   });
 
   test("ページの一覧が取れなくても作品情報だけで返し、どちらも保存しない", async () => {
+    let illust: IllustBody = tall;
     let pages: () => FetchResult<PageBody[]> = failedPages;
     const { fetchers, count } = fakeFetchers(
-      () => ({ ok: true, body: tall }),
+      () => ({ ok: true, body: illust }),
       () => pages(),
     );
     const loader = createArtworkLoader([], fetchers);
     expect(await loader.load("900000003")).toEqual({ illust: tall, pages: null });
     // 次は作品情報も取り直し、取り直した作品情報とページの一覧を組にして使う。
-    pages = gotPages;
-    expect(await loader.load("900000003")).toEqual({ illust: tall, pages: tallPages });
-    expect(count).toEqual({ illust: 2, pages: 2 });
-  });
-
-  test("後から取ったページの一覧には、そのとき取った作品情報の年齢区分を使う", async () => {
-    let illust: IllustBody = tall;
-    let pages: () => FetchResult<PageBody[]> = failedPages;
-    const { fetchers } = fakeFetchers(
-      () => ({ ok: true, body: illust }),
-      () => pages(),
-    );
-    const loader = createArtworkLoader([], fetchers);
-    await loader.load("900000003");
     illust = { ...tall, xRestrict: 1 };
     pages = gotPages;
-    expect(await loader.load("900000003")).toEqual({
-      illust: { ...tall, xRestrict: 1 },
-      pages: tallPages,
-    });
+    expect(await loader.load("900000003")).toEqual({ illust, pages: tallPages });
+    expect(count).toEqual({ illust: 2, pages: 2 });
   });
 });

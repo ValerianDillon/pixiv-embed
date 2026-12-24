@@ -41,6 +41,34 @@ describe("cachingFetcher", () => {
     expect(calls).toHaveLength(2);
   });
 
+  test("既定では、合計 32 MiB まで置く", async () => {
+    const MiB = 1024 * 1024;
+    const { fetchImg, calls } = fakeFetcher({ a: 16 * MiB, b: 16 * MiB, c: 1 });
+    const cached = cachingFetcher(fetchImg, 16 * MiB);
+    const get = (path: string) => cached(path, 16 * MiB, ART);
+    await get("a");
+    await get("b");
+    await get("a");
+    await get("b");
+    expect(calls).toHaveLength(2);
+    await get("c");
+    await get("a");
+    expect(calls.map((c) => c.path)).toEqual(["a", "b", "c", "a"]);
+  });
+
+  test("既定では 10 分のあいだ置く", async () => {
+    let now = 0;
+    const { fetchImg, calls } = fakeFetcher({ a: 1 });
+    const cached = cachingFetcher(fetchImg, 100, { now: () => now });
+    await cached("a", 100, ART);
+    now = 10 * 60 * 1000 - 1;
+    await cached("a", 100, ART);
+    expect(calls).toHaveLength(1);
+    now += 1;
+    await cached("a", 100, ART);
+    expect(calls).toHaveLength(2);
+  });
+
   test("取得中の画像は、並行して求められても 1 回だけ取る", async () => {
     const { fetchImg, calls } = fakeFetcher({ a: 10 });
     const cached = cachingFetcher(fetchImg, 100);

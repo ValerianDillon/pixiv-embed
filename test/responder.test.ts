@@ -4,7 +4,7 @@ import type { Artwork, ArtworkLoader } from "../src/artwork";
 import type { FetchedImage } from "../src/pximg";
 import type { ChannelContext, ImageFetcher, Reply } from "../src/responder";
 import { buildReply } from "../src/responder";
-import { fixtures } from "./helpers";
+import { artworkOf, fixtures } from "./helpers";
 
 const { tall, tallPages, many, manyPages } = fixtures;
 
@@ -12,19 +12,23 @@ function loaderOf(artwork: Artwork | null): ArtworkLoader {
   return { load: async () => artwork };
 }
 
-// 取りに来た path と上限を記録し、size バイトの画像を返す偽物。
-function imagesOf(size = 3, fail: string[] = []) {
+// 取りに来た path と上限を記録し、size (関数ならページごとの値) バイトの画像を返す偽物。
+function imagesOf(size: number | ((page: number) => number) = 3, fail: string[] = []) {
   const requests: { path: string; maxBytes: number }[] = [];
   const fetcher: ImageFetcher = async (path, maxBytes) => {
     requests.push({ path, maxBytes });
-    if (fail.includes(path) || size > maxBytes) return null;
-    return { name: path.slice(path.lastIndexOf("/") + 1), data: new Uint8Array(size) };
+    const page = Number(/_p(\d+)_/.exec(path)?.[1]);
+    const bytes = typeof size === "number" ? size : size(page);
+    if (fail.includes(path) || bytes > maxBytes) return null;
+    return { name: path.slice(path.lastIndexOf("/") + 1), data: new Uint8Array(bytes) };
   };
   return { fetcher, requests };
 }
 
 const plain: ChannelContext = { ageRestricted: async () => false, canAttach: true };
 const adult: ChannelContext = { ageRestricted: async () => true, canAttach: true };
+const MiB = 1024 * 1024;
+const manyPath = (n: number) => `img-master/img/2026/12/07/16/44/43/900000002_p${n}_master1200.jpg`;
 const names = (files: FetchedImage[] | undefined) => files?.map((f) => f.name);
 
 // 次の続きを求める。続きが無ければ undefined、送らない続きなら null。
@@ -44,20 +48,6 @@ async function drain(reply: Reply | null | undefined) {
 }
 
 describe("buildReply", () => {
-  test("全年齢の作品は、どのチャンネルでも画像を添付する", async () => {
-    const { fetcher } = imagesOf();
-    const reply = await buildReply(
-      { id: "900000003", page: null },
-      loaderOf({ illust: tall, pages: tallPages }),
-      plain,
-      fetcher,
-    );
-    expect(names(reply?.files)).toEqual([
-      "900000003_p0_master1200.jpg",
-      "900000003_p1_master1200.jpg",
-    ]);
-  });
-
   test("R-18 の作品は、年齢制限のないチャンネルでは画像を取りに行かず、添付もしない", async () => {
     const { fetcher, requests } = imagesOf();
     const reply = await buildReply(
@@ -88,6 +78,18 @@ describe("buildReply", () => {
     },
   );
 
+  test("年齢制限と添付の権限の両方で画像を出せないときは、年齢制限を理由として書く", async () => {
+    const reply = await buildReply(
+      { id: "900000003", page: null },
+      loaderOf({ illust: { ...tall, xRestrict: 1 }, pages: null }),
+      { ...plain, canAttach: false },
+      imagesOf().fetcher,
+    );
+    expect(JSON.stringify(reply?.body)).toContain("年齢制限のあるチャンネルでのみ表示する");
+    // 画像を出さないと決めた返信なので、ページの一覧を取れていなくても出し切れたとする。
+    expect(reply?.complete).toBe(true);
+  });
+
   test("ファイルを添付できないチャンネルでは画像を取りに行かない", async () => {
     const { fetcher, requests } = imagesOf();
     const reply = await buildReply(
@@ -102,19 +104,6 @@ describe("buildReply", () => {
 
   test("作品を取れなければ返信しない", async () => {
     expect(await buildReply({ id: "404", page: null }, loaderOf(null), plain)).toBeNull();
-  });
-
-  test("取れなかった画像は省き、残りを添付する", async () => {
-    const { fetcher } = imagesOf(3, [
-      "img-master/img/2026/12/08/02/13/07/900000003_p0_master1200.jpg",
-    ]);
-    const reply = await buildReply(
-      { id: "900000003", page: null },
-      loaderOf({ illust: tall, pages: tallPages }),
-      plain,
-      fetcher,
-    );
-    expect(names(reply?.files)).toEqual(["900000003_p1_master1200.jpg"]);
   });
 
   test("画像を取るあいだにチャンネルの年齢制限が外されたら、R-18 の画像と本文を出さない返信に組み直す", async () => {
@@ -160,7 +149,6 @@ describe("buildReply", () => {
   });
 
   test("1 枚の上限を渡し、1 通の合計の上限に入らない画像は次の返信に回す", async () => {
-    const MiB = 1024 * 1024;
     // 7 MiB の画像は 3 枚で 21 MiB。4 枚目は 1 通の 24 MiB に入らないので、続きの最初に回す。
     const seven = imagesOf(7 * MiB);
     const reply = await buildReply(
@@ -185,6 +173,45 @@ describe("buildReply", () => {
     expect(parts.every((part) => part?.complete === true)).toBe(true);
     // 1 通に入らない画像は 1 回だけ取る。
     expect(seven.requests).toHaveLength(14);
+  });
+
+  test("最後のページだけが 1 通の合計の上限に入らなくても、続きに載せる", async () => {
+    const { fetcher } = imagesOf(7 * MiB);
+    const reply = await buildReply(
+      { id: "900000002", page: null },
+      loaderOf(artworkOf(4)),
+      plain,
+      fetcher,
+    );
+    expect(reply?.files).toHaveLength(3);
+    const parts = await drain(reply);
+    expect(parts.map((part) => names(part?.payload.files))).toEqual([
+      ["900000002_p3_master1200.jpg"],
+    ]);
+  });
+
+  test("前の返信から回した画像も、1 通に 10 枚の上限に数える", async () => {
+    const { fetcher } = imagesOf((page) => (page < 4 ? 7 * MiB : 1));
+    const reply = await buildReply(
+      { id: "900000002", page: null },
+      loaderOf(artworkOf(14)),
+      plain,
+      fetcher,
+    );
+    expect(reply?.files).toHaveLength(3);
+    const parts = await drain(reply);
+    expect(parts.map((part) => part?.payload.files.length)).toEqual([10, 1]);
+  });
+
+  test("1 通の画像は合計で 24 MiB までにする", async () => {
+    const { fetcher } = imagesOf((page) => (page < 3 ? 8 * MiB : 1));
+    const reply = await buildReply(
+      { id: "900000002", page: null },
+      loaderOf(artworkOf(4)),
+      plain,
+      fetcher,
+    );
+    expect(reply?.files).toHaveLength(3);
   });
 
   test("11 枚目以降は、続きの返信に 10 枚ずつ載せ、呼んだときに取る", async () => {
@@ -213,15 +240,9 @@ describe("buildReply", () => {
     let restricted = true;
     const { fetcher } = imagesOf();
     // 25 ページの作品にして、続きを 2 通にする。
-    const first = manyPages[0];
-    if (first === undefined) throw new Error("fixture");
-    const pages = Array.from({ length: 25 }, (_, n) => ({
-      ...first,
-      urls: { ...first.urls, regular: first.urls.regular?.replace("_p0_", `_p${n}_`) ?? null },
-    }));
     const reply = await buildReply(
       { id: "900000002", page: null },
-      loaderOf({ illust: { ...many, xRestrict: 1, pageCount: 25 }, pages }),
+      loaderOf(artworkOf(25, { xRestrict: 1 })),
       { ...adult, ageRestricted: async () => restricted },
       fetcher,
     );
@@ -235,19 +256,11 @@ describe("buildReply", () => {
   });
 
   test("画像が取れない作品でも、1 通に取りに行くのは 10 枚までで、取れた画像の返信を先に送れる", async () => {
-    const first = manyPages[0];
-    if (first === undefined) throw new Error("fixture");
-    const pages = Array.from({ length: 200 }, (_, n) => ({
-      ...first,
-      urls: { ...first.urls, regular: first.urls.regular?.replace("_p0_", `_p${n}_`) ?? null },
-    }));
-    const fail = pages
-      .slice(3)
-      .map((p) => p.urls.regular?.replace(/^https:\/\/i\.pximg\.net\//, "") ?? "");
+    const fail = Array.from({ length: 197 }, (_, n) => manyPath(n + 3));
     const { fetcher, requests } = imagesOf(3, fail);
     const reply = await buildReply(
       { id: "900000002", page: null },
-      loaderOf({ illust: { ...many, pageCount: 200 }, pages }),
+      loaderOf(artworkOf(200)),
       plain,
       fetcher,
     );
@@ -261,15 +274,9 @@ describe("buildReply", () => {
   test("年齢制限のある作品は、2 通目以降の続きの前にもチャンネルの年齢制限を読み直す", async () => {
     let restricted = true;
     const { fetcher } = imagesOf();
-    const first = manyPages[0];
-    if (first === undefined) throw new Error("fixture");
-    const pages = Array.from({ length: 30 }, (_, n) => ({
-      ...first,
-      urls: { ...first.urls, regular: first.urls.regular?.replace("_p0_", `_p${n}_`) ?? null },
-    }));
     const reply = await buildReply(
       { id: "900000002", page: null },
-      loaderOf({ illust: { ...many, xRestrict: 1, pageCount: 30 }, pages }),
+      loaderOf(artworkOf(30, { xRestrict: 1 })),
       { ...adult, ageRestricted: async () => restricted },
       fetcher,
     );
@@ -279,19 +286,11 @@ describe("buildReply", () => {
   });
 
   test("画像を 1 枚も取れない続きの後も、残りのページの続きを出す", async () => {
-    const first = manyPages[0];
-    if (first === undefined) throw new Error("fixture");
-    const pages = Array.from({ length: 30 }, (_, n) => ({
-      ...first,
-      urls: { ...first.urls, regular: first.urls.regular?.replace("_p0_", `_p${n}_`) ?? null },
-    }));
-    const fail = pages
-      .slice(10, 20)
-      .map((p) => p.urls.regular?.replace(/^https:\/\/i\.pximg\.net\//, "") ?? "");
+    const fail = Array.from({ length: 10 }, (_, n) => manyPath(n + 10));
     const { fetcher } = imagesOf(3, fail);
     const reply = await buildReply(
       { id: "900000002", page: null },
-      loaderOf({ illust: { ...many, pageCount: 30 }, pages }),
+      loaderOf(artworkOf(30)),
       plain,
       fetcher,
     );
@@ -304,16 +303,10 @@ describe("buildReply", () => {
   });
 
   test("ページの数で区切らず、201 ページ目以降も続きに載せる", async () => {
-    const first = manyPages[0];
-    if (first === undefined) throw new Error("fixture");
-    const pages = Array.from({ length: 205 }, (_, n) => ({
-      ...first,
-      urls: { ...first.urls, regular: first.urls.regular?.replace("_p0_", `_p${n}_`) ?? null },
-    }));
     const { fetcher } = imagesOf();
     const reply = await buildReply(
       { id: "900000002", page: null },
-      loaderOf({ illust: { ...many, pageCount: 205 }, pages }),
+      loaderOf(artworkOf(205)),
       plain,
       fetcher,
     );
@@ -327,9 +320,7 @@ describe("buildReply", () => {
   });
 
   test("続きの画像が一部しか取れなければ、取れた画像を載せ、出し切れなかったとする", async () => {
-    const { fetcher } = imagesOf(3, [
-      "img-master/img/2026/12/07/16/44/43/900000002_p11_master1200.jpg",
-    ]);
+    const { fetcher } = imagesOf(3, [manyPath(11)]);
     const reply = await buildReply(
       { id: "900000002", page: null },
       loaderOf({ illust: many, pages: manyPages }),
@@ -359,9 +350,7 @@ describe("buildReply", () => {
   });
 
   test("1 通目の画像が一部しか取れないか、URL の欠けたページがあれば、出し切れなかったとする", async () => {
-    const { fetcher } = imagesOf(3, [
-      "img-master/img/2026/12/07/16/44/43/900000002_p0_master1200.jpg",
-    ]);
+    const { fetcher } = imagesOf(3, [manyPath(0)]);
     const partial = await buildReply(
       { id: "900000002", page: null },
       loaderOf({ illust: many, pages: manyPages }),
@@ -442,23 +431,7 @@ describe("buildReply", () => {
     );
     expect(reply?.files).toHaveLength(10);
     expect(await nextPart(reply)).toBeNull();
-    expect(inner.requests.map((r) => r.path)).toContain(
-      "img-master/img/2026/12/07/16/44/43/900000002_p13_master1200.jpg",
-    );
-  });
-
-  test("年齢制限のある作品の続きは、チャンネルの年齢制限が付いたままなら出す", async () => {
-    const { fetcher } = imagesOf();
-    const reply = await buildReply(
-      { id: "900000002", page: null },
-      loaderOf({ illust: { ...many, xRestrict: 1 }, pages: manyPages }),
-      adult,
-      fetcher,
-    );
-    const next = await nextPart(reply);
-    expect(names(next?.payload.files)).toEqual(
-      [10, 11, 12, 13].map((n) => `900000002_p${n}_master1200.jpg`),
-    );
+    expect(inner.requests.map((r) => r.path)).toContain(manyPath(13));
   });
 
   test("画像を出さない返信には、続きを付けない", async () => {

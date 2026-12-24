@@ -30,7 +30,7 @@ import {
   textOf,
   THREAD,
 } from "./discord";
-import { fixtures, warningsOf } from "./helpers";
+import { artworkOf, fixtures, warningsOf } from "./helpers";
 
 const { many, manyPages, tall, tallPages, ugoira } = fixtures;
 
@@ -165,6 +165,13 @@ describe("メッセージへの返信", () => {
     });
     expect(discord.replies().map((r) => r.files.length)).toEqual([1, 2]);
     expect(lines).toEqual(["作品 900000001 に返信できない (50035)"]);
+  });
+
+  test("ページ番号の付いた URL には、そのページだけを付けて返信する", async () => {
+    const discord = new FakeDiscord({ artworks });
+    discord.post(`${MANY}/5`);
+    await discord.settle();
+    expect(discord.replies().map((r) => r.files)).toEqual([["900000002_p4_master1200.jpg"]]);
   });
 
   test("画像を取るあいだに送信か添付の権限が外されたら、送信を試みない", async () => {
@@ -315,7 +322,7 @@ describe("メッセージへの返信", () => {
       "メニューのコマンドに応えられない",
     ])
       expect(lines.join("\n")).toContain(reached);
-    for (const secret of ["ひみつ", POSTER, OTHER, CHANNEL, ORIGINAL])
+    for (const secret of ["ひみつ", POSTER, OTHER, CHANNEL, ORIGINAL, "interaction-token"])
       expect(lines.join("\n")).not.toContain(secret);
     expect([...discord.client.users.cache.keys()]).toEqual([BOT]);
     const channel = discord.client.channels.cache.get(CHANNEL);
@@ -384,19 +391,10 @@ describe("年齢制限のある作品", () => {
   });
 });
 
-// 10 枚、10 枚、5 枚の 3 通に分かれる作品。
-const PAGES_25: Artwork = {
-  illust: { ...many, pageCount: 25 },
-  pages: Array.from({ length: 25 }, (_, n) => ({
-    width: 1,
-    height: 1,
-    urls: { regular: many.urls.regular?.replace("_p0_", `_p${n}_`) ?? null },
-  })),
-};
-
 describe("続きの返信", () => {
+  // 25 ページの作品は、10 枚、10 枚、5 枚の 3 通に分かれる。
   test("最後の 1 通にだけ、1 通目からまとめて消す削除のボタンを付ける", async () => {
-    const discord = new FakeDiscord({ load: async () => PAGES_25 });
+    const discord = new FakeDiscord({ load: async () => artworkOf(25) });
     discord.post(MANY);
     await discord.settle();
     expect(discord.replies().map((r) => [r.files.length, buttonOf(r)])).toEqual([
@@ -415,7 +413,7 @@ describe("続きの返信", () => {
 
   test("続き 1 通分の画像がどれも取れなければ、その 1 通を飛ばして次の続きを出す", async () => {
     const discord = new FakeDiscord({
-      load: async () => PAGES_25,
+      load: async () => artworkOf(25),
       fetchImage: async (path) => (/_p1\d_/.test(path) ? null : image(path)),
     });
     discord.post(MANY);
@@ -464,6 +462,7 @@ describe("続きの返信", () => {
       [10, null],
       [0, grouped],
     ]);
+    expect(textOf(discord.replies()[1])).toContain("すべては出せなかった");
   });
 
   test("続きの画像を取るあいだに添付の権限が外されたら、その続きを送らない", async () => {
@@ -631,6 +630,43 @@ describe("メニューのコマンドの返信", () => {
     ]);
   });
 
+  test.each([
+    [
+      "作品の URL が無い",
+      "こんにちは",
+      SEND,
+      {},
+      "このメッセージには、応えられる pixiv の作品の URL が無い。",
+    ],
+    ["bot が送れないチャンネル", ONE, ATTACH, {}, "bot がこのチャンネルに返信を送れない。"],
+    [
+      "システムのメッセージ",
+      ONE,
+      SEND,
+      { type: MessageType.ChannelPinnedMessage },
+      "このメッセージには返信できない。",
+    ],
+  ])(
+    "返信できなければ、使った人にだけ理由を伝える: %s",
+    async (_name, content, permissions, extra, notice) => {
+      const discord = new FakeDiscord({ artworks });
+      discord.command(content, permissions, extra);
+      await discord.settle();
+      expect(discord.replies()).toEqual([]);
+      expect(discord.notices()).toEqual([notice]);
+      expect(discord.sent.at(-1)?.body.allowed_mentions).toMatchObject({ parse: [] });
+    },
+  );
+
+  test("bot の知らないチャンネルでは、返信を試みずに、送れないと伝える", async () => {
+    const discord = new FakeDiscord({ artworks });
+    discord.client.channels.cache.delete(CHANNEL);
+    discord.command("こんにちは");
+    await discord.settle();
+    expect(discord.replies()).toEqual([]);
+    expect(discord.notices()).toEqual(["bot がこのチャンネルに返信を送れない。"]);
+  });
+
   test("bot と webhook のメッセージにも応え、その埋め込みは消さない", async () => {
     const permissions = SEND | ATTACH | MANAGE;
     for (const extra of [
@@ -752,9 +788,12 @@ describe("削除のボタン", () => {
     expect(discord.deleted(THREAD)).toEqual([FIRST_REPLY]);
   });
 
-  test("ほかの人が押しても消さず、押した人にだけ理由を伝える", async () => {
+  test.each([
+    ["1 通の返信", single],
+    ["まとめて消す返信", grouped],
+  ])("ほかの人が押しても消さず、押した人にだけ理由を伝える: %s", async (_name, button) => {
     const discord = new FakeDiscord();
-    discord.press(single, OTHER, SEND | ATTACH);
+    discord.press(button, OTHER, SEND | ATTACH);
     await discord.settle();
     expect(discord.requests()).toHaveLength(1);
     expect(discord.sent[0]?.body).toMatchObject({
