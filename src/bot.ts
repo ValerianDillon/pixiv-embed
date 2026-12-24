@@ -38,10 +38,10 @@ import { UserRateLimit, WorkQueue } from "./limits";
 import { fetchImage } from "./pximg";
 import type { ReplyGroup } from "./render";
 import { DELETE_BUTTON_PREFIX, deleteRow, parseDeleteId } from "./render";
-import type { ImageFetcher, ReplyPayload } from "./responder";
+import type { ImageFetcher, Reply, ReplyPayload } from "./responder";
 import { buildReply, MAX_IMAGE_BYTES } from "./responder";
 import { tally } from "./stats";
-import type { ExtractedLinks } from "./urls";
+import type { ArtworkRef, ExtractedLinks } from "./urls";
 import { extractLinks, MAX_ARTWORKS_PER_MESSAGE } from "./urls";
 
 // 制限の数は、持ち主のサーバでの利用 (数人が時々貼る) に余裕を持たせた値である。
@@ -387,6 +387,104 @@ function canReply(channel: GuildTextBasedChannel, perms: Readonly<PermissionsBit
   );
 }
 
+// 1 つのメッセージに応えるあいだの、bot の権限。
+interface LivePermissions {
+  couldAttachAtStart: boolean;
+  canAttach: () => boolean;
+  canSend: (withFiles: boolean) => boolean;
+  canSuppressEmbeds: () => boolean;
+}
+
+// 送るたびに、権限を discord.js の cache から求め直す。
+// 作品を順に処理し、ページの多い作品は続きを送るのに時間がかかるので、処理の始めの権限は古くなりうる。
+// 送れなくなったチャンネルに送信を試みないため。
+// 添付と埋め込みの抑制は、処理の始めの権限 (initial) と今の権限の両方にあるときだけ使う。メニューでは、Discord が
+// interaction で伝えた権限のほうが cache より新しいことがある。処理のあいだに与えられた権限は、次に応えるときから使う。
+function trackPermissions(
+  message: Message<true>,
+  initial: Readonly<PermissionsBitField>,
+): LivePermissions {
+  // チャンネルが cache から消えると message.channel は null になる。
+  const live = (): Readonly<PermissionsBitField> | null => {
+    const me = message.client.user as User | null;
+    const channel = message.channel as GuildTextBasedChannel | null;
+    return me === null || channel === null ? null : channel.permissionsFor(me);
+  };
+  const couldAttachAtStart = initial.has(PermissionFlagsBits.AttachFiles);
+  const canAttach = (): boolean =>
+    couldAttachAtStart && live()?.has(PermissionFlagsBits.AttachFiles) === true;
+  return {
+    couldAttachAtStart,
+    canAttach,
+    canSend: (withFiles) => {
+      const perms = live();
+      return perms !== null && canReply(message.channel, perms) && (!withFiles || canAttach());
+    },
+    // チャンネルを見る権限が無ければ、Discord はほかの権限も無いものとして扱う。
+    canSuppressEmbeds: () =>
+      initial.has(PermissionFlagsBits.ManageMessages) &&
+      live()?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ManageMessages]) === true,
+  };
+}
+
+// 1 作品への返信の結果。partial は、1 通目は送ったが、すべてのページは出せなかったもの。
+type Delivery = "none" | "partial" | "complete";
+
+// 1 通目に続く返信を順に送り、最後の 1 通に groupButton (1 通目からまとめて消すボタン) を付ける。すべての画像を出せたら true を返す。
+// 1 通目と同じ作業の枠の中で呼ぶ。枠を空けると、続きの画像を抱えた送信が枠の数を超えて積み上がるため。
+async function sendContinuations(
+  message: Message<true>,
+  ref: ArtworkRef,
+  reply: Reply,
+  groupButton: APIMessageTopLevelComponent,
+  permissions: LivePermissions,
+): Promise<boolean> {
+  let complete = true;
+  let buttonPlaced = false;
+  // 送信の権限が無いと Discord が拒否したら、短い返信も送らない (送れないチャンネルには送信を試みない)。
+  let denied = false;
+  try {
+    // 権限は、画像を取る前 (取っても送れないなら取らない) と、取った後の送る直前の両方で確認する。
+    while (reply.hasMoreContinuations()) {
+      if (!permissions.canSend(true)) {
+        complete = false;
+        break;
+      }
+      // eslint-disable-next-line no-await-in-loop
+      const step = await reply.nextContinuation();
+      if (step.done) break;
+      const { part } = step;
+      if (part === null) {
+        complete = false;
+        continue;
+      }
+      if (!part.complete) complete = false;
+      if (!permissions.canSend(true)) {
+        complete = false;
+        break;
+      }
+      const last = !reply.hasMoreContinuations();
+      // eslint-disable-next-line no-await-in-loop
+      await postReply(message, replyOptions(part.payload, last ? groupButton : null));
+      tally("continuation.sent");
+      buttonPlaced = last;
+    }
+  } catch (error) {
+    // 続きの送信に失敗したら、残りの続きを送らない。
+    complete = false;
+    denied = DENIED_CODES.has(errorName(error));
+    tally("continuation.failed");
+    console.warn(`作品 ${ref.id} に続きの返信を送れない (${errorName(error)})`);
+  }
+  // 続きを送り終える前に止めたときは、削除のボタンを付けた短い返信を最後に送る。送れなければ (送信の権限が無い
+  // チャンネルには送信を試みない)、送った返信はメッセージの管理の権限を持つ人が Discord の画面から消す。
+  if (!buttonPlaced) {
+    if (!denied && permissions.canSend(false)) await postTail(message, reply.tail, groupButton);
+    else tally("tail.skipped");
+  }
+  return complete;
+}
+
 export interface BotDeps {
   loader: ArtworkLoader;
   fetchImage?: ImageFetcher;
@@ -461,6 +559,62 @@ export function createClient(deps: BotDeps): Client {
     }
   }
 
+  // 1 作品に返信する。失敗しても投げない。同じメッセージの残りの作品を諦めないため。
+  async function answerArtwork(
+    message: Message<true>,
+    ref: ArtworkRef,
+    requesterId: string,
+    permissions: LivePermissions,
+  ): Promise<Delivery> {
+    try {
+      // 添付の権限も作品ごとに読み直す。前の作品の続きを送るあいだに外されうるため。
+      const canAttach = permissions.canAttach();
+      const reply = await buildReply(
+        ref,
+        deps.loader,
+        { ageRestricted: () => fetchAgeRestricted(client.rest, message.channelId), canAttach },
+        fetchImg,
+      );
+      if (reply === null) {
+        tally("artwork.unavailable");
+        return "none";
+      }
+      if (!permissions.canSend(reply.files.length > 0)) {
+        tally("artwork.permissionLost");
+        console.warn(`作品 ${ref.id} に返信しない: 送信の権限が無くなった`);
+        return "none";
+      }
+      // 削除のボタンは、作品の返信の最後の 1 通にだけ付ける。続きがあれば 1 通目には付けず、最後の続き (止めたときは
+      // 最後に送る短い返信) に、1 通目からまとめて消すボタンを付ける。
+      const continued = reply.hasMoreContinuations();
+      // 1 通目の画像は、送った後に参照を残さない。続きを送るあいだも持ち続けないため。
+      const firstId = await postReply(
+        message,
+        replyOptions(
+          { body: reply.body, files: reply.files.splice(0) },
+          continued ? null : deleteRow(requesterId),
+        ),
+      );
+      tally("reply.sent");
+      const allSent =
+        !continued ||
+        (await sendContinuations(
+          message,
+          ref,
+          reply,
+          deleteRow(requesterId, { firstId }),
+          permissions,
+        ));
+      // 処理の始めには添付できたのに外された作品は、画像を出さないと決めた返信でも出し切れなかったとする。
+      const attachLost = permissions.couldAttachAtStart && !canAttach;
+      return allSent && reply.complete && !attachLost ? "complete" : "partial";
+    } catch (error) {
+      tally("reply.failed");
+      console.warn(`作品 ${ref.id} に返信できない (${errorName(error)})`);
+      return "none";
+    }
+  }
+
   // メッセージの作品に返信する。requesterId は、回数を数え、返信の削除のボタンを押せる人である。
   // perms は処理の始めの bot の権限で、メニューでは Discord が interaction に付けた権限である。
   async function answer(
@@ -476,127 +630,28 @@ export function createClient(deps: BotDeps): Client {
       omitted: links.omitted,
       incomplete: 0,
     };
-    // 送るたびに、送信 (画像を載せるなら添付も) の権限を discord.js の cache から求め直す。
-    // 作品を順に処理し、ページの多い作品は続きを送るのに時間がかかるので、処理の始めの権限は古くなりうる。
-    // 送れなくなったチャンネルに送信を試みないため。
-    // チャンネルが cache から消えると message.channel は null になる。
-    const livePerms = (): Readonly<PermissionsBitField> | null => {
-      const me = client.user;
-      const channel = message.channel as GuildTextBasedChannel | null;
-      return me === null || channel === null ? null : channel.permissionsFor(me);
-    };
-    // 添付は、処理の始めの権限と今の権限の両方にあるときだけ使う。メニューでは、Discord が interaction で伝えた
-    // 権限のほうが cache より新しいことがある。処理のあいだに与えられた添付の権限は、次に応えるときから使う。
-    const canAttachNow = (): boolean =>
-      perms.has(PermissionFlagsBits.AttachFiles) &&
-      livePerms()?.has(PermissionFlagsBits.AttachFiles) === true;
-    const canSendNow = (withFiles: boolean): boolean => {
-      const live = livePerms();
-      return live !== null && canReply(message.channel, live) && (!withFiles || canAttachNow());
-    };
+    const permissions = trackPermissions(message, perms);
     for (const ref of links.artworks) {
       if (!rate.take(requesterId)) {
         outcome.limited += 1;
         tally("artwork.limited");
         continue;
       }
-      let sent = false;
-      let incomplete = false;
-      try {
-        // 作品の順に返信が並ぶよう、1 つのメッセージの作品は順に処理する。
-        // eslint-disable-next-line no-await-in-loop
-        const accepted = await queue.run(async () => {
-          // 添付の権限も作品ごとに読み直す。前の作品の続きを送るあいだに外されうるため。
-          const ctx = {
-            ageRestricted: () => fetchAgeRestricted(client.rest, message.channelId),
-            canAttach: canAttachNow(),
-          };
-          const reply = await buildReply(ref, deps.loader, ctx, fetchImg);
-          if (reply === null) {
-            tally("artwork.unavailable");
-            return;
-          }
-          if (!canSendNow(reply.files.length > 0)) {
-            tally("artwork.permissionLost");
-            console.warn(`作品 ${ref.id} に返信しない: 送信の権限が無くなった`);
-            return;
-          }
-          // 処理の始めには添付できたのに外された作品は、画像を出さないと決めた返信でも出し切れなかったとする。
-          if (!reply.complete || (perms.has(PermissionFlagsBits.AttachFiles) && !ctx.canAttach)) {
-            incomplete = true;
-          }
-          // 削除のボタンは、作品の返信の最後の 1 通にだけ付ける。続きがあれば 1 通目には付けず、最後の続き (止めたときは
-          // 最後に送る短い返信) に、1 通目からまとめて消すボタンを付ける。
-          let buttonPlaced = !reply.hasMoreContinuations();
-          // 1 通目の画像は、送った後に参照を残さない。続きを送るあいだも持ち続けないため。
-          const firstId = await postReply(
-            message,
-            replyOptions(
-              { body: reply.body, files: reply.files.splice(0) },
-              buttonPlaced ? deleteRow(requesterId) : null,
-            ),
-          );
-          sent = true;
-          tally("reply.sent");
-          const groupRow = deleteRow(requesterId, { firstId });
-          // 送信の権限が無いと Discord が拒否したら、短い返信も送らない (送れないチャンネルには送信を試みない)。
-          let denied = false;
-          try {
-            // 続きは 1 通目と同じ作業の枠の中で順に送る。枠を空けると、続きの画像を抱えた送信が枠の数を超えて積み上がるため。
-            // 権限は、画像を取る前 (取っても送れないなら取らない) と、取った後の送る直前の両方で確認する。
-            while (reply.hasMoreContinuations()) {
-              if (!canSendNow(true)) {
-                incomplete = true;
-                break;
-              }
-              // eslint-disable-next-line no-await-in-loop
-              const step = await reply.nextContinuation();
-              if (step.done) break;
-              const { part } = step;
-              if (part === null) {
-                incomplete = true;
-                continue;
-              }
-              if (!part.complete) incomplete = true;
-              if (!canSendNow(true)) {
-                incomplete = true;
-                break;
-              }
-              const last = !reply.hasMoreContinuations();
-              // eslint-disable-next-line no-await-in-loop
-              await postReply(message, replyOptions(part.payload, last ? groupRow : null));
-              tally("continuation.sent");
-              buttonPlaced = last;
-            }
-          } catch (error) {
-            denied = DENIED_CODES.has(errorName(error));
-            throw error;
-          } finally {
-            // 続きを送り終える前に止めたときは、削除のボタンを付けた短い返信を最後に送る。送れなければ (送信の権限が無い
-            // チャンネルには送信を試みない)、送った返信はメッセージの管理の権限を持つ人が Discord の画面から消す。
-            if (!buttonPlaced) {
-              if (!denied && canSendNow(false)) await postTail(message, reply.tail, groupRow);
-              else tally("tail.skipped");
-            }
-          }
-        });
-        if (!accepted) {
-          tally("artwork.queueFull");
-          console.warn(`作品 ${ref.id} に応えない: 待ち行列があふれた`);
-        }
-      } catch (error) {
-        // 1 作品の失敗で、同じメッセージの残りの作品を諦めない。続きの送信の失敗では、残りの続きを送らない。
-        if (sent) incomplete = true;
-        tally(sent ? "continuation.failed" : "reply.failed");
-        console.warn(
-          `作品 ${ref.id} に${sent ? "続きの返信を送れない" : "返信できない"} (${errorName(error)})`,
-        );
-      } finally {
-        if (sent) outcome.answered += 1;
-        if (sent && incomplete) {
-          outcome.incomplete += 1;
-          tally("artwork.incomplete");
-        }
+      // 作業の中で代入するので、型を初めの値に狭めない。
+      let delivery = "none" as Delivery;
+      // 作品の順に返信が並ぶよう、1 つのメッセージの作品は順に処理する。
+      // eslint-disable-next-line no-await-in-loop
+      const accepted = await queue.run(async () => {
+        delivery = await answerArtwork(message, ref, requesterId, permissions);
+      });
+      if (!accepted) {
+        tally("artwork.queueFull");
+        console.warn(`作品 ${ref.id} に応えない: 待ち行列があふれた`);
+      }
+      if (delivery !== "none") outcome.answered += 1;
+      if (delivery === "partial") {
+        outcome.incomplete += 1;
+        tally("artwork.incomplete");
       }
     }
 
@@ -610,11 +665,7 @@ export function createClient(deps: BotDeps): Client {
       outcome.answered === outcome.found &&
       outcome.incomplete === 0 &&
       !links.hasOtherLinks &&
-      // 処理のあいだに外されうるので今の権限も見る。メニューでは interaction の権限のほうが cache より新しいことが
-      // あるので、処理の始めの権限も見る。チャンネルを見る権限が無ければ、Discord はほかの権限も無いものとして扱う。
-      perms.has(PermissionFlagsBits.ManageMessages) &&
-      livePerms()?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ManageMessages]) ===
-        true
+      permissions.canSuppressEmbeds()
     ) {
       try {
         await message.suppressEmbeds(true);
