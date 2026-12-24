@@ -427,10 +427,10 @@ function trackPermissions(
   };
 }
 
-// 1 作品への返信の結果。partial は、1 通目は送ったが、すべてのページは出せなかったもの。
+// 1 作品への返信の結果。partial は、1 通目は送ったが、出すはずの画像を出し切れなかったもの。画像を出さないと決めた返信は complete とする。
 type Delivery = "none" | "partial" | "complete";
 
-// 1 通目に続く返信を順に送り、最後の 1 通に groupButton (1 通目からまとめて消すボタン) を付ける。すべての画像を出せたら true を返す。
+// 1 通目に続く返信を順に送り、最後の 1 通に groupButton (1 通目からまとめて消すボタン) を付ける。続きの画像をすべて出せたら true を返す。
 // 1 通目と同じ作業の枠の中で呼ぶ。枠を空けると、続きの画像を抱えた送信が枠の数を超えて積み上がるため。
 async function sendContinuations(
   message: Message<true>,
