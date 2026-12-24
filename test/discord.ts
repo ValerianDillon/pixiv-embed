@@ -71,6 +71,13 @@ function addTo(manager: unknown, data: object): unknown {
 
 type MakeRequest = RESTOptions["makeRequest"];
 
+// 本物の fetch と同じく、signal が中断したら失敗する。
+function abortOf(signal: AbortSignal | null | undefined): Promise<never> {
+  return new Promise((_, reject) => {
+    signal?.addEventListener("abort", () => reject(signal.reason as Error));
+  });
+}
+
 const userOf = (id: string) => ({
   id,
   username: `user${id}`,
@@ -148,6 +155,8 @@ export class FakeDiscord {
   }
 
   private async request(...[url, init]: Parameters<MakeRequest>): ReturnType<MakeRequest> {
+    // 中断の後の要求は送らない。discord.js は、中断で失敗した要求を 3 回まで送り直す。
+    init.signal?.throwIfAborted();
     const form = init.body instanceof FormData ? init.body : null;
     const text = form === null ? init.body : form.get("payload_json");
     const request: Sent = {
@@ -157,7 +166,8 @@ export class FakeDiscord {
       files: [...(form?.values() ?? [])].flatMap((v) => (v instanceof File ? [v.name] : [])),
     };
     this.sent.push(request);
-    const { status, body } = (await this.answer(request)) ?? this.success(request);
+    const { status, body } =
+      (await Promise.race([this.answer(request), abortOf(init.signal)])) ?? this.success(request);
     // 本文の無い 204 に Content-Type を付けると、discord.js が JSON として読もうとして失敗する。
     const response =
       status === 204 ? new Response(null, { status }) : Response.json(body, { status });

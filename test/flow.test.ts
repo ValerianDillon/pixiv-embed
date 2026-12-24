@@ -167,17 +167,35 @@ describe("メッセージへの返信", () => {
     expect(lines).toEqual(["作品 900000001 に返信できない (50035)"]);
   });
 
-  test("送信の締め切りを過ぎた返信のログには、番号ではなくエラーの名前を出す", async () => {
+  test("応答の無い送信と、その順番を待つ送信は 20 秒で諦め、締め切りを過ぎたとログに出す", async () => {
     const discord = new FakeDiscord({ artworks });
-    discord.answer = ({ method }) =>
-      method === "POST"
-        ? Promise.reject(new DOMException("送信の締め切りを過ぎた", "TimeoutError"))
-        : undefined;
-    const lines = await warningsOf(async () => {
-      discord.post(ONE);
-      await discord.settle();
-    });
-    expect(lines).toEqual(["作品 900000001 に返信できない (TimeoutError)"]);
+    discord.answer = ({ method }) => (method === "POST" ? new Promise(() => {}) : undefined);
+    const realSetTimeout = globalThis.setTimeout;
+    // 20 秒のタイマーだけを、待たずに手で動かす。
+    const deadlines: (() => void)[] = [];
+    const timer = spyOn(globalThis, "setTimeout").mockImplementation(((
+      fn: () => void,
+      ms?: number,
+    ) => {
+      if (ms !== 20_000) return realSetTimeout(fn, ms);
+      deadlines.push(fn);
+      return undefined;
+    }) as typeof setTimeout);
+    try {
+      const lines = await warningsOf(async () => {
+        discord.post(ONE);
+        discord.post(ONE, { id: "4000000000000001" });
+        await FakeDiscord.until(() => deadlines.length === 2 && discord.replies().length === 1);
+        // 同じチャンネルへの 2 件目は、1 件目の応答を待つあいだに締め切りを過ぎる。
+        deadlines[1]?.();
+        deadlines[0]?.();
+        await discord.settle();
+      });
+      expect(discord.replies()).toHaveLength(1);
+      expect(lines).toEqual(Array(2).fill("作品 900000001 に返信できない (TimeoutError)"));
+    } finally {
+      timer.mockRestore();
+    }
   });
 
   test("画像を取るあいだに送信か添付の権限が外されたら、送信を試みない", async () => {

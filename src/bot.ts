@@ -165,6 +165,10 @@ export async function postReply(
       signal: controller.signal,
     })) as { id: string };
     return created.id;
+  } catch (error) {
+    // discord.js は中断の理由を渡さず、送信中の中断を AbortError、順番待ちの中断を名前の無い Error にする。どちらも、
+    // ログで時間切れと分かるよう、締め切りのエラーに直す。
+    throw controller.signal.aborted ? controller.signal.reason : error;
   } finally {
     clearTimeout(timer);
     // 送るたびに GC を走らせる。続けて送ると、送り終えた画像の回収が追いつかずにメモリが積み上がる
@@ -187,7 +191,7 @@ export function onUnauthorized(client: Client, handler: () => void): void {
 
 // ログに出すエラーの種類。Discord の API のエラーは、エラーコードで表す。
 function errorName(error: unknown): string {
-  // 中断と締め切りの DOMException の code は、名前ごとに決まった古い番号 (TimeoutError は 23) で、読んでも分からない。
+  // 中断と締め切りのエラー (DOMException) の code は、名前ごとに決まった古い番号 (TimeoutError は 23) で、読んでも分からない。
   if (error instanceof DOMException) return error.name;
   if (typeof error === "object" && error !== null && "code" in error) return String(error.code);
   return error instanceof Error ? error.name : "不明";

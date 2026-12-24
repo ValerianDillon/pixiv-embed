@@ -218,7 +218,7 @@ describe("postReply", () => {
     const error = await postReply(messageOf(client), EMPTY, 200).catch((caught: unknown) => caught);
     // 締め切りの後、待ちの 1 回分で終わる。
     expect(performance.now() - started).toBeLessThan(1000);
-    expect(error).toMatchObject({ name: "AbortError" });
+    expect(error).toMatchObject({ name: "TimeoutError" });
     // 締め切りの前に送り直しを重ねても、締め切りは延びない。
     expect(bodies.length).toBeGreaterThanOrEqual(2);
     const sent = bodies.length;
