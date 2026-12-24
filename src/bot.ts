@@ -185,7 +185,10 @@ export function onUnauthorized(client: Client, handler: () => void): void {
   });
 }
 
+// ログに出すエラーの種類。Discord の API のエラーは、エラーコードで表す。
 function errorName(error: unknown): string {
+  // 中断と締め切りの DOMException の code は、名前ごとに決まった古い番号 (TimeoutError は 23) で、読んでも分からない。
+  if (error instanceof DOMException) return error.name;
   if (typeof error === "object" && error !== null && "code" in error) return String(error.code);
   return error instanceof Error ? error.name : "不明";
 }
@@ -345,7 +348,7 @@ export interface AnswerOutcome {
   limited: number;
   // 1 つのメッセージで応える数を超えて、found に入れなかった作品の数。
   omitted: number;
-  // 1 通目は送ったが、続きの返信を出し切れなかった作品の数 (answered に含む)。
+  // 1 通目は送ったが、出すはずの画像を出し切れなかった作品の数 (answered に含む)。
   incomplete: number;
 }
 

@@ -167,6 +167,19 @@ describe("メッセージへの返信", () => {
     expect(lines).toEqual(["作品 900000001 に返信できない (50035)"]);
   });
 
+  test("送信の締め切りを過ぎた返信のログには、番号ではなくエラーの名前を出す", async () => {
+    const discord = new FakeDiscord({ artworks });
+    discord.answer = ({ method }) =>
+      method === "POST"
+        ? Promise.reject(new DOMException("送信の締め切りを過ぎた", "TimeoutError"))
+        : undefined;
+    const lines = await warningsOf(async () => {
+      discord.post(ONE);
+      await discord.settle();
+    });
+    expect(lines).toEqual(["作品 900000001 に返信できない (TimeoutError)"]);
+  });
+
   test("画像を取るあいだに送信か添付の権限が外されたら、送信を試みない", async () => {
     for (const left of [ATTACH, SEND]) {
       const discord = new FakeDiscord({

@@ -1,5 +1,4 @@
 // 作品情報から bot の返信 (Components V2 のメッセージ) を組み立てる純粋関数。
-// 上限は Discord の文書による: 1 通の添付は 10 ファイルまで、Media Gallery も 10 枚まで、Text Display の文字は 1 通の全体で 4000 文字まで。
 
 import type { APIMessageTopLevelComponent } from "discord.js";
 import { ButtonStyle, ComponentType } from "discord.js";
@@ -9,6 +8,7 @@ import type { IllustBody, PageBody } from "./pixiv";
 import { PIXIV_ORIGIN } from "./pixiv";
 import { toPximgPath } from "./pximg";
 
+// Text Display の文字の上限。Discord の文書による、1 通の全体の値である。
 export const TEXT_MAX_CHARS = 4000;
 // 削除のボタンの custom_id。後ろに返信を出させた人 (URL を貼った人か、メニューのコマンドを使った人) の利用者 ID を付け、
 // 押した人がその人かを確認する。複数の返信に分けた作品では、最後の返信のボタンにだけ 1 通目の返信の ID も付け、
