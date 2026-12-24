@@ -92,7 +92,7 @@ export class FakeDiscord {
   // チャンネルの年齢制限。GET /channels/<id> の応答になる。
   nsfw = false;
   // チャンネルにあるメッセージ (古い順)。
-  history: { id: string }[] = [];
+  history: { id: string; author: { id: string } }[] = [];
   // 要求ごとに応答を差し替える。undefined を返した要求には、成功の応答を返す。
   answer: (request: Sent) => Answer | undefined = () => undefined;
   private nextId = Number(FIRST_REPLY);
@@ -114,6 +114,9 @@ export class FakeDiscord {
     });
     this.client.rest.options.makeRequest = this.tracked((url, init) => this.request(url, init));
     this.client.rest.setToken("token");
+    // discord.js は 1 秒に 50 件を超える要求を待たせる。待ちは settle から見えないので、届かない上限にする。
+    this.client.rest.options.globalRequestsPerSecond = Number.POSITIVE_INFINITY;
+    this.client.rest.globalRemaining = Number.POSITIVE_INFINITY;
     this.internals = this.client as unknown as Internals;
     this.internals.user = addTo(this.client.users, userOf(BOT));
     // users の cache は bot 自身だけを残すので、client.user を置いた後にもう一度入れる。
@@ -223,7 +226,12 @@ export class FakeDiscord {
   }
 
   // user が、返信 (reply) の削除のボタンを押す。permissions は押した人の権限。
-  press(customId: string, user = POSTER, permissions = 0n, reply = botReply(FIRST_REPLY)): void {
+  press(
+    customId: string,
+    user = POSTER,
+    permissions = 0n,
+    reply: object = botReply(FIRST_REPLY),
+  ): void {
     this.interact(user, permissions, {
       type: InteractionType.MessageComponent,
       app_permissions: String(SEND | ATTACH),
@@ -284,8 +292,8 @@ export class FakeDiscord {
   }
 
   // 削除したメッセージの ID。
-  deleted(): string[] {
-    const prefix = `/channels/${CHANNEL}/messages/`;
+  deleted(channel = CHANNEL): string[] {
+    const prefix = `/channels/${channel}/messages/`;
     return this.sent.flatMap((s) =>
       s.method === "DELETE" && s.path.startsWith(prefix) ? [s.path.slice(prefix.length)] : [],
     );

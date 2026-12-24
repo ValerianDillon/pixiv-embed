@@ -12,6 +12,7 @@ import {
 
 import type { Artwork } from "../src/artwork";
 import { status } from "../src/stats";
+import type { Sent } from "./discord";
 import {
   ATTACH,
   BOT,
@@ -224,27 +225,43 @@ describe("メッセージへの返信", () => {
 
   test("メッセージの本文、利用者とチャンネルの ID をログに出さず、メッセージと送り手を保持しない", async () => {
     const discord = new FakeDiscord({ permissions: SEND | ATTACH | MANAGE, artworks });
+    let posts = 0;
     const spies = (["log", "info", "debug", "warn", "error"] as const).map((level) =>
       spyOn(console, level).mockImplementation(() => {}),
     );
-    // 成功する経路、作品への送信だけが失敗する経路、すべての送信が失敗する経路を通す。
+    // 成功する経路、埋め込みを消す要求が失敗する経路、続きと短い返信の送信が失敗する経路、チャンネルへの要求がすべて失敗する経路、
+    // interaction への応答も失敗する経路を通す。
     for (const fails of [
       () => false,
-      (path: string) => path.startsWith("/channels/"),
+      ({ method, path }: Sent) => method === "PATCH" && path.startsWith("/channels/"),
+      ({ method }: Sent) => method === "POST" && (posts += 1) > 1,
+      ({ path }: Sent) => path.startsWith("/channels/") && path.includes("/messages"),
       () => true,
     ]) {
-      discord.answer = ({ method, path }) =>
-        method !== "GET" && fails(path) ? rejected : undefined;
+      discord.answer = (request) => (fails(request) ? rejected : undefined);
       discord.post(`ひみつの本文 ${MANY}`);
       await discord.settle();
       discord.press(single);
       await discord.settle();
+      discord.press(grouped);
+      await discord.settle();
       discord.command(`ひみつの本文 ${MANY}`);
       await discord.settle();
     }
-    const lines = spies.flatMap((spy) => spy.mock.calls.map((args) => args.map(String).join(" ")));
+    const lines = spies.flatMap((spy) =>
+      spy.mock.calls.map((args) => args.map((a) => Bun.inspect(a)).join(" ")),
+    );
     for (const spy of spies) spy.mockRestore();
-    expect(lines.length).toBeGreaterThanOrEqual(6);
+    for (const reached of [
+      "に返信できない",
+      "続きの返信を送れない",
+      "削除のボタンの返信を送れない",
+      "同じ作品の返信を探せない",
+      "返信を削除できない",
+      "埋め込みを消せない",
+      "メニューのコマンドに応えられない",
+    ])
+      expect(lines.join("\n")).toContain(reached);
     for (const secret of ["ひみつ", POSTER, OTHER, CHANNEL, ORIGINAL])
       expect(lines.join("\n")).not.toContain(secret);
     expect([...discord.client.users.cache.keys()]).toEqual([BOT]);
@@ -277,18 +294,29 @@ describe("年齢制限のある作品", () => {
   });
 
   test("スレッドでは親のチャンネルの年齢制限に従い、画像を取った後にも読み直す", async () => {
-    const discord = new FakeDiscord({ artworks: adultArtworks });
+    let before: string[] = [];
+    const discord: FakeDiscord = new FakeDiscord({
+      artworks: adultArtworks,
+      fetchImage: async (path) => {
+        before = discord.requests();
+        return image(path);
+      },
+    });
     discord.nsfw = true;
     discord.addThread(false);
     discord.post(ONE, { channel_id: THREAD });
     await discord.settle();
     expect(discord.replies(THREAD).map((r) => r.files.length)).toEqual([1]);
     const reads = [`GET /channels/${THREAD}`, `GET /channels/${CHANNEL}`];
+    expect(before).toEqual(reads);
     expect(discord.requests().slice(0, 4)).toEqual([...reads, ...reads]);
   });
 
   test("続きを送る前に年齢制限が外されたら、続きの画像を送らず、まとめて消すボタンの返信で終える", async () => {
-    const discord = new FakeDiscord({ artworks: adultArtworks });
+    const discord = new FakeDiscord({
+      permissions: SEND | ATTACH | MANAGE,
+      artworks: adultArtworks,
+    });
     discord.nsfw = true;
     discord.answer = ({ method }) => {
       // 1 通目を送ったところで、チャンネルの年齢制限を外す。
@@ -297,25 +325,42 @@ describe("年齢制限のある作品", () => {
     };
     discord.post(MANY);
     await discord.settle();
+    expect(discord.suppressed()).toBe(false);
     expect(discord.replies().map((r) => r.files.length)).toEqual([10, 0]);
     expect(buttonOf(discord.replies()[1])).toBe(grouped);
   });
 });
 
+// 10 枚、10 枚、5 枚の 3 通に分かれる作品。
+const PAGES_25: Artwork = {
+  illust: { ...many, pageCount: 25 },
+  pages: Array.from({ length: 25 }, (_, n) => ({
+    width: 1,
+    height: 1,
+    urls: { regular: many.urls.regular?.replace("_p0_", `_p${n}_`) ?? null },
+  })),
+};
+
 describe("続きの返信", () => {
   test("最後の 1 通にだけ、1 通目からまとめて消す削除のボタンを付ける", async () => {
-    const pages = Array.from({ length: 25 }, (_, n) => ({
-      width: 1,
-      height: 1,
-      urls: { regular: many.urls.regular?.replace("_p0_", `_p${n}_`) ?? null },
-    }));
-    const discord = new FakeDiscord({
-      load: async () => ({ illust: { ...many, pageCount: 25 }, pages }),
-    });
+    const discord = new FakeDiscord({ load: async () => PAGES_25 });
     discord.post(MANY);
     await discord.settle();
     expect(discord.replies().map((r) => [r.files.length, buttonOf(r)])).toEqual([
       [10, null],
+      [10, null],
+      [5, grouped],
+    ]);
+  });
+
+  test("続き 1 通分の画像がどれも取れなければ、その 1 通を飛ばして次の続きを出す", async () => {
+    const discord = new FakeDiscord({
+      load: async () => PAGES_25,
+      fetchImage: async (path) => (/_p1\d_/.test(path) ? null : image(path)),
+    });
+    discord.post(MANY);
+    await discord.settle();
+    expect(discord.replies().map((r) => [r.files.length, buttonOf(r)])).toEqual([
       [10, null],
       [5, grouped],
     ]);
@@ -340,6 +385,7 @@ describe("続きの返信", () => {
   test("添付の権限が外されたら、続きの画像を取らずに止め、まとめて消すボタンの返信で終える", async () => {
     let fetched = 0;
     const discord = new FakeDiscord({
+      permissions: SEND | ATTACH | MANAGE,
       artworks,
       fetchImage: async (path) => {
         fetched += 1;
@@ -347,12 +393,13 @@ describe("続きの返信", () => {
       },
     });
     discord.answer = ({ method }) => {
-      if (method === "POST") discord.setPermissions(SEND);
+      if (method === "POST") discord.setPermissions(SEND | MANAGE);
       return undefined;
     };
     discord.post(MANY);
     await discord.settle();
     expect(fetched).toBe(10);
+    expect(discord.suppressed()).toBe(false);
     expect(discord.replies().map((r) => [r.files.length, buttonOf(r)])).toEqual([
       [10, null],
       [0, grouped],
@@ -362,16 +409,18 @@ describe("続きの返信", () => {
   test("続きの画像を取るあいだに添付の権限が外されたら、その続きを送らない", async () => {
     let fetched = 0;
     const discord = new FakeDiscord({
+      permissions: SEND | ATTACH | MANAGE,
       artworks,
       fetchImage: async (path) => {
         fetched += 1;
-        if (fetched === 14) discord.setPermissions(SEND);
+        if (fetched === 14) discord.setPermissions(SEND | MANAGE);
         return image(path);
       },
     });
     discord.post(MANY);
     await discord.settle();
     expect(discord.replies().map((r) => r.files.length)).toEqual([10, 0]);
+    expect(discord.suppressed()).toBe(false);
   });
 
   test("送信の権限が外されたら、短い返信も送らない", async () => {
@@ -569,6 +618,14 @@ describe("メニューのコマンドの返信", () => {
     ]);
   });
 
+  test("1 つのメッセージの上限を超えて省いた作品の数を、使った人にだけ伝える", async () => {
+    const discord = new FakeDiscord({ artworks });
+    discord.command(`${ONE} ${TWO_PAGES} ${MANY} ${url("4")} ${url("5")}`);
+    await discord.settle();
+    expect(discord.replies()).toHaveLength(4);
+    expect(discord.notices()).toEqual([expect.stringContaining("2 件")]);
+  });
+
   test("続きの途中で止めたときの短い返信にも、使った人が押せるボタンを付ける", async () => {
     const discord = new FakeDiscord({ artworks });
     discord.answer = () => (discord.replies().length === 2 ? rejected : undefined);
@@ -605,7 +662,7 @@ const followUps = (discord: FakeDiscord) =>
   );
 
 describe("削除のボタン", () => {
-  const LAST = "5000000000000003";
+  const LAST = "5000000000000005";
   const REFUSED =
     "削除できるのは、この返信を出させた人と、メッセージの管理の権限を持つ人だけである。";
   test("返信を出させた人と、メッセージの管理の権限を持つ人が消せる", async () => {
@@ -619,6 +676,13 @@ describe("削除のボタン", () => {
       expect(discord.deleted()).toEqual([FIRST_REPLY]);
       expect(followUps(discord)).toEqual([]);
     }
+  });
+
+  test("再起動の後のように、bot が知らないスレッドの返信も消せる", async () => {
+    const discord = new FakeDiscord();
+    discord.press(single, POSTER, 0n, { ...botReply(FIRST_REPLY), channel_id: THREAD });
+    await discord.settle();
+    expect(discord.deleted(THREAD)).toEqual([FIRST_REPLY]);
   });
 
   test("ほかの人が押しても消さず、押した人にだけ理由を伝える", async () => {
@@ -646,8 +710,10 @@ describe("削除のボタン", () => {
       botReply("5000000000000000"),
       botReply(FIRST_REPLY),
       botReply("5000000000000002", "4001"),
+      // 利用者が同じ元のメッセージに返信したもの。
+      { ...botReply("5000000000000003"), author: { id: OTHER } },
       botReply(LAST),
-      botReply("5000000000000004"),
+      botReply("5000000000000006"),
     ];
     discord.press(grouped, POSTER, 0n, botReply(LAST));
     await discord.settle();
