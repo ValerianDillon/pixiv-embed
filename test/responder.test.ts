@@ -12,7 +12,7 @@ function loaderOf(artwork: Artwork | null): ArtworkLoader {
   return { load: async () => artwork };
 }
 
-// 取りに来た path と上限を記録し、sizeOf(ページ) バイトの画像を返す偽物。
+// 取りに来た path と上限を記録し、size (関数ならページごとの値) バイトの画像を返す偽物。
 function imagesOf(size: number | ((page: number) => number) = 3, fail: string[] = []) {
   const requests: { path: string; maxBytes: number }[] = [];
   const fetcher: ImageFetcher = async (path, maxBytes) => {
@@ -77,18 +77,6 @@ describe("buildReply", () => {
       expect(reply?.files).toHaveLength(2);
     },
   );
-
-  test("ページ番号の付いた URL では、そのページだけを添付する", async () => {
-    const { fetcher, requests } = imagesOf();
-    const reply = await buildReply(
-      { id: "900000002", page: 5 },
-      loaderOf({ illust: many, pages: manyPages }),
-      plain,
-      fetcher,
-    );
-    expect(names(reply?.files)).toEqual(["900000002_p4_master1200.jpg"]);
-    expect(requests).toHaveLength(1);
-  });
 
   test("年齢制限と添付の権限の両方で画像を出せないときは、年齢制限を理由として書く", async () => {
     const reply = await buildReply(

@@ -109,14 +109,21 @@ describe("作品情報の取得", () => {
   });
 
   test("pixiv が応えなければ 10 秒で諦め、残りのアカウントでは試さない", async () => {
-    const timeout = spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.abort());
+    // 1 つ目のアカウントで待っているあいだに締め切りが来た状態にする。
+    const deadline = new AbortController();
+    stub.routes[`${AJAX}/900000003`] = () => {
+      deadline.abort();
+      throw deadline.signal.reason;
+    };
+    const timeout = spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
     try {
       await warningsOf(() => fetchIllust("900000003", parseSessions("a,b")));
       expect(timeout.mock.calls).toEqual([[10_000]]);
     } finally {
       timeout.mockRestore();
     }
-    expect(stub.calls).toEqual([]);
+    expect(stub.calls).toHaveLength(1);
+    expect(stub.calls[0]?.init?.signal).toBe(deadline.signal);
   });
 
   test("作品情報の取得とアカウントの試し直しは、1 つの締め切りを共有する", async () => {

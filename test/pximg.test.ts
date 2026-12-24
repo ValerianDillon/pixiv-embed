@@ -63,6 +63,11 @@ describe("toPximgPath", () => {
   });
 });
 
+// 応答の頭の大きさで、読む前に超えると分かるものと、読みながら超えるもの。
+const oversizeHeader = () =>
+  new Response("x", { headers: { ...JPEG_TYPE, "Content-Length": "5000" } });
+const oversizeBody = () => new Response(new Uint8Array(5000), { headers: JPEG_TYPE });
+
 describe("fetchImage", () => {
   test("i.pximg.net から Referer を付け、リダイレクトに従わずに取る", async () => {
     expect(await fetchImage(IMG_PATH, 1024)).toEqual({
@@ -87,15 +92,9 @@ describe("fetchImage", () => {
     ],
     ["本文が空", () => new Response("", { headers: JPEG_TYPE })],
     ["本文を読めない", () => new Response(cutBody(), { headers: JPEG_TYPE })],
-    [
-      "上限の 1024 バイトを超える",
-      () => new Response("x", { headers: { ...JPEG_TYPE, "Content-Length": "5000" } }),
-    ],
-    [
-      "上限の 1024 バイトを超える",
-      () => new Response(new Uint8Array(5000), { headers: JPEG_TYPE }),
-    ],
-  ])("ログの path では、画像のファイル名のハッシュを伏せる: %s", async (reason, route) => {
+    ["上限の 1024 バイトを超える", oversizeHeader],
+    ["上限の 1024 バイトを超える", oversizeBody],
+  ])("ログの path では、画像のファイル名のハッシュを伏せる (%#): %s", async (reason, route) => {
     const hashed =
       "img-master/img/2026/12/08/02/13/07/900000003-0123456789abcdef0123456789abcdef_p0_master1200.jpg";
     stub.routes[`https://i.pximg.net/${hashed}`] = route;
@@ -106,6 +105,7 @@ describe("fetchImage", () => {
     expect(result).toBeNull();
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain("/900000003-<伏せた>_p0_master1200.jpg ");
+    expect(lines[0]).not.toContain("0123456789abcdef");
     expect(lines[0]).toEndWith(`: ${reason}`);
   });
 
@@ -121,8 +121,9 @@ describe("fetchImage", () => {
     ["image.failed.type", () => new Response("x", { headers: { "Content-Type": "text/html" } })],
     ["image.failed.read", () => new Response(cutBody(), { headers: JPEG_TYPE })],
     ["image.failed.empty", () => new Response("", { headers: JPEG_TYPE })],
-    ["image.tooLarge", () => new Response(new Uint8Array(2000), { headers: JPEG_TYPE })],
-  ])("結果を /status の数に 1 つだけ入れる: %s", async (name, route) => {
+    ["image.tooLarge", oversizeHeader],
+    ["image.tooLarge", oversizeBody],
+  ])("結果を /status の数に 1 つだけ入れる (%#): %s", async (name, route) => {
     stub.routes[`https://i.pximg.net/${IMG_PATH}`] = route;
     expect(await countsOf(() => fetchImage(IMG_PATH, 1024))).toEqual({ [name]: 1 });
   });

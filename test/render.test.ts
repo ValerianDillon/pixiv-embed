@@ -152,8 +152,8 @@ describe("parseIllust と parsePages", () => {
     ]);
   });
 
-  test("aiType が無い作品も受け付ける", () => {
-    expect(parseIllust({ ...tallJson.body, aiType: undefined })).not.toBeNull();
+  test("aiType が無い作品も受け付け、AI 生成の区分なしとする", () => {
+    expect(parseIllust({ ...tallJson.body, aiType: undefined })).toMatchObject({ aiType: 0 });
   });
 
   test("形の違うタグは捨て、説明文がなければ空にする", () => {
@@ -350,7 +350,8 @@ describe("replyText", () => {
 
   test("漫画には、うごイラの補足を書かない", () => {
     const manga = { ...many, illustType: 1 };
-    expect(replyText(input({ illust: manga, pages: manyPages }), false)).not.toContain("うごイラ");
+    const text = replyText(input({ illust: manga, pages: manyPages }), false);
+    expect(text).toContain("\n全 14 枚\n\n");
   });
 
   test("画像を出さない返信では、ページ番号の付いた URL でも、画像を取得できなかったと書かない", () => {

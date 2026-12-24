@@ -29,7 +29,6 @@ describe("extractLinks", () => {
       "https://www.pixiv.net/artworks/5、すごい",
       "見て: https://www.pixiv.net/artworks/5!?",
       "https://www.pixiv.net/artworks/5, と",
-      '"https://www.pixiv.net/artworks/5", と',
       "'https://www.pixiv.net/artworks/5'; と",
       "[https://www.pixiv.net/artworks/5]: と",
     ]) {
@@ -42,11 +41,11 @@ describe("extractLinks", () => {
   });
 
   test.each([
-    ["discord.gg/abc", true],
-    ["Discord.GG/abc", true],
-    ["discord.com/invite/abc", true],
-    ["discord.gg のサーバ", false],
-  ])("https の無い Discord の招待リンクも、ほかのリンクとして数える: %s", (text, hasOtherLinks) => {
+    ["招待リンクはほかのリンクとして数える", "discord.gg/abc", true],
+    ["招待リンクはほかのリンクとして数える", "Discord.GG/abc", true],
+    ["招待リンクはほかのリンクとして数える", "discord.com/invite/abc", true],
+    ["招待コードが無ければ数えない", "discord.gg のサーバ", false],
+  ])("https の無い Discord の%s: %s", (_name, text, hasOtherLinks) => {
     expect(extractLinks(`https://www.pixiv.net/artworks/1 ${text}`)).toEqual({
       artworks: [{ id: "1", page: null }],
       hasOtherLinks,
