@@ -16,11 +16,8 @@ export const IMAGE_TTL_MS = 10 * 60 * 1000;
 // この保存ではなく 1 通の上限が決める。
 export const IMAGE_CACHE_BYTES = 32 * 1024 * 1024;
 
-// fetchLimit は、置くかどうかによらず 1 枚の取得で読む上限である。呼び出しごとの maxBytes (返信の残りの枠) は、
-// 取った後の大きさと比べる。取得中の画像を、枠の違う別の返信と共有するため。
 export function cachingFetcher(
-  fetchImg: ImageFetcher,
-  fetchLimit: number,
+  fetchImg: (path: string) => Promise<FetchedImage | null>,
   options: { maxTotalBytes?: number; ttlMs?: number; now?: () => number } = {},
 ): ImageFetcher {
   const maxTotalBytes = options.maxTotalBytes ?? IMAGE_CACHE_BYTES;
@@ -80,7 +77,7 @@ export function cachingFetcher(
     drop(key);
     const running = inflight.get(key);
     if (running !== undefined) return running;
-    const fetching = fetchImg(path, fetchLimit, artwork)
+    const fetching = fetchImg(path)
       .then((image) => {
         // 取れなかった画像は置かない。一時的な失敗なら、次に求められたときに取り直せる。
         if (image !== null) store(key, image);
@@ -91,9 +88,8 @@ export function cachingFetcher(
     return fetching;
   }
 
-  return async (path, maxBytes, artwork) => {
+  return async (path, artwork) => {
     sweep();
-    const image = await load(path, artwork);
-    return image !== null && image.data.byteLength <= maxBytes ? image : null;
+    return load(path, artwork);
   };
 }

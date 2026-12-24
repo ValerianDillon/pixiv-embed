@@ -43,9 +43,7 @@ export interface PageBody {
 }
 
 // partial は、画像の URL が欠けたまま返した成功である。アカウントを入れ替えれば直りうるので、キャッシュに残さない。
-export type FetchResult<T> =
-  | { ok: true; body: T; partial?: boolean }
-  | { ok: false; message: string };
+export type FetchResult<T> = { ok: true; body: T; partial?: boolean } | { ok: false };
 
 export function isIllustId(id: string): boolean {
   return /^[1-9][0-9]{0,11}$/.test(id);
@@ -199,14 +197,17 @@ async function fetchAjaxOnce<T>(
   if (session !== null) headers.Cookie = `PHPSESSID=${session.value}`;
   let res: Response;
   const who = session === null ? "" : ` (アカウント ${session.position})`;
+  const fail = (name: string, reason: string): { ok: false } => {
+    tally(`pixiv.failed.${name}`);
+    console.warn(`pixiv の ${path} を取れない${who}: ${reason}`);
+    return { ok: false };
+  };
   try {
     // リダイレクトに従うと、行き先が pixiv の外でも Cookie を付けて送ってしまうので、従わずに失敗とする。
     res = await fetch(`${PIXIV_ORIGIN}/ajax/${path}`, { headers, signal, redirect: "manual" });
   } catch (error) {
     const name = error instanceof Error ? error.name : "不明";
-    tally("pixiv.failed.connect");
-    console.warn(`pixiv の ${path} を取れない${who}: 接続できない (${name})`);
-    return { ok: false, message: "pixiv に接続できない" };
+    return fail("connect", `接続できない (${name})`);
   }
   // 本文の形によらず、200 でない応答を HTTP の状態ごとに数える (失敗の理由ごとの数とは別)。
   if (res.status !== 200) tally(`pixiv.http${res.status}`);
@@ -216,40 +217,24 @@ async function fetchAjaxOnce<T>(
   try {
     text = await res.text();
   } catch {
-    tally("pixiv.failed.read");
-    console.warn(`pixiv の ${path} を取れない${who}: 応答の本文を読めない (${detail})`);
-    return { ok: false, message: "pixiv の応答を読めない" };
+    return fail("read", `応答の本文を読めない (${detail})`);
   }
   let json: unknown;
   try {
     json = JSON.parse(text);
   } catch {
-    tally("pixiv.failed.notJson");
-    console.warn(`pixiv の ${path} を取れない${who}: 応答が JSON でない (${detail})`);
-    return { ok: false, message: "pixiv の応答が JSON でない" };
+    return fail("notJson", `応答が JSON でない (${detail})`);
   }
-  if (!isObject(json)) {
-    tally("pixiv.failed.shape");
-    console.warn(`pixiv の ${path} を取れない${who}: 応答の形が違う (${detail})`);
-    return { ok: false, message: "pixiv の応答の形が違う" };
-  }
+  if (!isObject(json)) return fail("shape", `応答の形が違う (${detail})`);
   if (!res.ok || json.error !== false) {
     // pixiv の前段の Cloudflare は、拒否を JSON で返すとき数値の error_code を付ける。pixiv 自身のエラーには無い。
     const code = isNumber(json.error_code) ? `、error_code: ${json.error_code}` : "";
     // pixiv 自身の応答は error を真偽値で持つ。持たなければ、pixiv の前段など別のところが作った応答である。
     const shape = typeof json.error === "boolean" ? "pixiv の形" : "pixiv の形でない";
-    tally("pixiv.failed.error");
-    console.warn(`pixiv の ${path} を取れない${who}: エラーの応答 (${detail}、${shape}${code})`);
-    // 結果の message は上流が返した文字列 (Cookie を含みうる) を入れず、状態だけを書く。
-    return { ok: false, message: `HTTP ${res.status}` };
+    return fail("error", `エラーの応答 (${detail}、${shape}${code})`);
   }
   const body = parse(json.body);
-  if (body === null) {
-    tally("pixiv.failed.shape");
-    console.warn(`pixiv の ${path} を取れない${who}: 作品情報の形が違う (${detail})`);
-    return { ok: false, message: "pixiv の応答の形が違う" };
-  }
-  return { ok: true, body };
+  return body === null ? fail("shape", `作品情報の形が違う (${detail})`) : { ok: true, body };
 }
 
 // 画像の URL が欠けたアカウントをログに残し、Cookie の入れ替えの目安にする。値ではなく PIXIV_COOKIES での順番を書く。
@@ -272,22 +257,18 @@ async function fetchAjax<T>(
 ): Promise<FetchResult<T>> {
   const signal = AbortSignal.timeout(AJAX_TIMEOUT_MS);
   let fallback: { body: T; missing: number } | null = null;
-  let last: FetchResult<T> = { ok: false, message: "pixiv から取得できない" };
   for (const session of sessionOrder(sessions, kind)) {
     if (signal.aborted) break;
     const result = await fetchAjaxOnce(path, parse, session, signal);
-    if (result.ok) {
-      const count = missing(result.body);
-      if (count === 0) return result;
-      if (session !== null) warnSession(session, path, "画像の URL が無い");
-      if (fallback === null || count < fallback.missing)
-        fallback = { body: result.body, missing: count };
-    } else {
-      // 失敗の理由は fetchAjaxOnce がログに出している。
-      last = result;
-    }
+    // 失敗の理由は fetchAjaxOnce がログに出している。
+    if (!result.ok) continue;
+    const count = missing(result.body);
+    if (count === 0) return result;
+    if (session !== null) warnSession(session, path, "画像の URL が無い");
+    if (fallback === null || count < fallback.missing)
+      fallback = { body: result.body, missing: count };
   }
-  return fallback === null ? last : { ok: true, body: fallback.body, partial: true };
+  return fallback === null ? { ok: false } : { ok: true, body: fallback.body, partial: true };
 }
 
 // 要求した作品と違う作品の情報を、その作品のものとして使ったりキャッシュしたりしないよう、ID を照合する。

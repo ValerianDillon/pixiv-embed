@@ -228,6 +228,18 @@ describe("fetchImage", () => {
     expect(lines).toEqual([`pixiv の画像 ${IMG_PATH} を取れない: 本文が空`]);
   });
 
+  test("既定では 1 枚 8 MiB まで取る", async () => {
+    let size = 8 * 1024 * 1024;
+    stub.routes[`https://i.pximg.net/${IMG_PATH}`] = () =>
+      new Response("x", { headers: { ...JPEG_TYPE, "Content-Length": String(size) } });
+    expect(await fetchImage(IMG_PATH)).not.toBeNull();
+    size += 1;
+    const lines = await warningsOf(async () => {
+      expect(await fetchImage(IMG_PATH)).toBeNull();
+    });
+    expect(lines).toEqual([`pixiv の画像 ${IMG_PATH} を取らない: 上限の 8388608 バイトを超える`]);
+  });
+
   test("Content-Length が上限を超えていれば読まずに捨てる", async () => {
     let pulls = 0;
     let cancelled = false;
