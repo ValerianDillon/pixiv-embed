@@ -399,7 +399,7 @@ interface LivePermissions {
 // 作品を順に処理し、ページの多い作品は続きを送るのに時間がかかるので、処理の始めの権限は古くなりうる。
 // 送れなくなったチャンネルに送信を試みないため。
 // 添付と埋め込みの抑制は、処理の始めの権限 (initial) と今の権限の両方にあるときだけ使う。メニューでは、Discord が
-// interaction で伝えた権限のほうが cache より新しいことがある。処理のあいだに与えられた権限は、次に応えるときから使う。
+// interaction で伝えた権限のほうが cache より新しいことがある。処理のあいだに与えられたこの 2 つの権限は、次に応えるときから使う。
 function trackPermissions(
   message: Message<true>,
   initial: Readonly<PermissionsBitField>,
@@ -427,7 +427,7 @@ function trackPermissions(
   };
 }
 
-// 1 作品への返信の結果。partial は、1 通目は送ったが、出すはずの画像を出し切れなかったもの。画像を出さないと決めた返信は complete とする。
+// 1 作品への返信の結果。partial は、1 通目は送ったが、出すはずの画像を出し切れなかったもの。画像を出さないと決めた返信は、処理のあいだに添付の権限を外された場合を除いて complete とする。
 type Delivery = "none" | "partial" | "complete";
 
 // 1 通目に続く返信を順に送り、最後の 1 通に groupButton (1 通目からまとめて消すボタン) を付ける。続きの画像をすべて出せたら true を返す。
