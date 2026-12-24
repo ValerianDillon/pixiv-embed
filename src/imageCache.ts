@@ -6,6 +6,7 @@
 // pixiv が差し替えで path を変えるかは確認していない。作品情報を取り直すと、前の作品情報で取った画像は使われず、期限か上限で捨てられる。
 
 import type { Artwork } from "./artwork";
+import { monotonicNow } from "./cache";
 import type { FetchedImage } from "./pximg";
 import type { ImageFetcher } from "./responder";
 
@@ -25,8 +26,7 @@ export function cachingFetcher(
 ): ImageFetcher {
   const maxTotalBytes = options.maxTotalBytes ?? IMAGE_CACHE_BYTES;
   const ttlMs = options.ttlMs ?? IMAGE_TTL_MS;
-  // 期限は単調に進む時計で測る。Date.now は時計を合わせ直すと戻り、期限を過ぎた画像を使い回しうるため。
-  const now = options.now ?? (() => performance.now());
+  const now = options.now ?? monotonicNow;
   // 入れた順に並ぶ。期限の長さは一定で入れ直さないので、先頭から期限の早い順でもある。
   const entries = new Map<string, { image: FetchedImage; expiresAt: number }>();
   const inflight = new Map<string, Promise<FetchedImage | null>>();
