@@ -146,7 +146,13 @@ describe("メッセージへの返信", () => {
   });
 
   test("1 作品の失敗で残りの作品を諦めず、作品の順に返信する", async () => {
-    const discord = new FakeDiscord({ artworks });
+    const discord = new FakeDiscord({
+      load: async (id) => {
+        // 前の作品ほど遅く取れても、順は変わらない。
+        if (id === "900000001") await Bun.sleep(5);
+        return artworks[id] ?? null;
+      },
+    });
     let posts = 0;
     discord.answer = ({ method }) => {
       if (method !== "POST") return undefined;
@@ -195,6 +201,53 @@ describe("メッセージへの返信", () => {
     expect(discord.notices()).toEqual([
       "2 件の作品のうち、0 件に返信した。\n1 人が 1 分に出せる作品は 10 件までなので、2 件を省いた。",
     ]);
+  });
+
+  test("応えた作品は、1 分が過ぎたら回数から外す", async () => {
+    let now = Date.now();
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const discord = new FakeDiscord({ artworks });
+      const postAt = async (elapsed: number) => {
+        now += elapsed;
+        discord.post(`${ONE} ${TWO_PAGES}`);
+        await discord.settle();
+        return discord.replies().length;
+      };
+      for (let i = 0; i < 5; i += 1) await postAt(0);
+      expect(await postAt(59_999)).toBe(10);
+      expect(await postAt(1)).toBe(12);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  test("画像を持つ送信が積み上がらないよう、続きを送り終えるまで、次の作品の処理を始めない", async () => {
+    let loads = 0;
+    const discord = new FakeDiscord({
+      load: async () => {
+        loads += 1;
+        return { illust: many, pages: manyPages };
+      },
+    });
+    // 返信 1 通ごとに、送信の応答を待たせる。
+    const gates = Array.from({ length: 8 }, () => Promise.withResolvers<undefined>());
+    discord.answer = ({ method }) =>
+      method === "POST" ? gates[discord.replies().length - 1]?.promise : undefined;
+    for (let i = 1; i <= 4; i += 1) {
+      const author = { id: String(1000 + i), username: "u", discriminator: "0" };
+      discord.post(MANY, { id: String(3000 + i), author });
+    }
+    const loadsAt: number[] = [];
+    for (const [i, gate] of gates.entries()) {
+      await FakeDiscord.until(() => discord.replies().length > i);
+      await Bun.sleep(5);
+      loadsAt.push(loads);
+      gate.resolve(undefined);
+    }
+    // discord.js は 1 つのチャンネルに 1 通ずつ送る。3 作品の 1 通目の後の 4 通目が、最初の作品の続きである。
+    // それを送り終えてから 4 作品目を始める。
+    expect(loadsAt).toEqual([3, 3, 3, 3, 4, 4, 4, 4]);
   });
 
   test("多くの人が一度に貼っても、同時に処理するのは 3 作品、待たせるのは 20 作品までにする", async () => {
@@ -351,6 +404,13 @@ describe("続きの返信", () => {
       [10, null],
       [5, grouped],
     ]);
+  });
+
+  test("2 つ目以降の作品では、その作品の 1 通目からまとめて消す", async () => {
+    const discord = new FakeDiscord({ artworks });
+    discord.post(`${ONE} ${MANY}`);
+    await discord.settle();
+    expect(discord.replies().map(buttonOf)).toEqual([single, null, `${single}:5000000000000002`]);
   });
 
   test("続き 1 通分の画像がどれも取れなければ、その 1 通を飛ばして次の続きを出す", async () => {
@@ -610,11 +670,11 @@ describe("メニューのコマンドの返信", () => {
     discord.answer = ({ method }) =>
       method === "POST" && discord.replies().length === 2 ? denied : undefined;
     await warningsOf(async () => {
-      discord.command(MANY);
+      discord.command(`${MANY} ${ONE}`);
       await discord.settle();
     });
     expect(discord.notices()).toEqual([
-      "1 件の作品のうち、1 件に返信した。\n1 件の作品は、すべてのページを出せなかった。",
+      "2 件の作品のうち、2 件に返信した。\n1 件の作品は、すべてのページを出せなかった。",
     ]);
   });
 
@@ -624,6 +684,13 @@ describe("メニューのコマンドの返信", () => {
     await discord.settle();
     expect(discord.replies()).toHaveLength(4);
     expect(discord.notices()).toEqual([expect.stringContaining("2 件")]);
+  });
+
+  test("年齢制限のある作品は、年齢制限の無いチャンネルでは画像を付けない", async () => {
+    const discord = new FakeDiscord({ artworks: adultArtworks });
+    discord.command(MANY);
+    await discord.settle();
+    expect(discord.replies().map((r) => r.files)).toEqual([[]]);
   });
 
   test("続きの途中で止めたときの短い返信にも、使った人が押せるボタンを付ける", async () => {
