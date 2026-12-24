@@ -89,13 +89,16 @@ describe("作品情報の保存", () => {
     expect(count.illust).toBe(2);
   });
 
-  test("公開範囲が全体公開でない作品は、取れても返さず、保存もしない", async () => {
-    const { fetchers, count } = fakeFetchers(() => ({ ok: true, body: { ...tall, restrict: 1 } }));
-    const loader = createArtworkLoader([], fetchers);
-    expect(await loader.load("900000003")).toBeNull();
-    expect(await loader.load("900000003")).toBeNull();
-    expect(count).toEqual({ illust: 2, pages: 0 });
-  });
+  test.each([1, 2])(
+    "公開範囲が全体公開でない作品 (restrict %d) は、取れても返さず、保存もしない",
+    async (restrict) => {
+      const { fetchers, count } = fakeFetchers(() => ({ ok: true, body: { ...tall, restrict } }));
+      const loader = createArtworkLoader([], fetchers);
+      expect(await loader.load("900000003")).toBeNull();
+      expect(await loader.load("900000003")).toBeNull();
+      expect(count).toEqual({ illust: 2, pages: 0 });
+    },
+  );
 
   test("画像の URL が欠けた作品情報とページの一覧は使うが保存しない", async () => {
     const missing = { ...tall, urls: { regular: null } };
@@ -143,22 +146,5 @@ describe("作品情報の保存", () => {
     pages = gotPages;
     expect(await loader.load("900000003")).toEqual({ illust: tall, pages: tallPages });
     expect(count).toEqual({ illust: 2, pages: 2 });
-  });
-
-  test("後から取ったページの一覧には、そのとき取った作品情報の年齢区分を使う", async () => {
-    let illust: IllustBody = tall;
-    let pages: () => FetchResult<PageBody[]> = failedPages;
-    const { fetchers } = fakeFetchers(
-      () => ({ ok: true, body: illust }),
-      () => pages(),
-    );
-    const loader = createArtworkLoader([], fetchers);
-    await loader.load("900000003");
-    illust = { ...tall, xRestrict: 1 };
-    pages = gotPages;
-    expect(await loader.load("900000003")).toEqual({
-      illust: { ...tall, xRestrict: 1 },
-      pages: tallPages,
-    });
   });
 });

@@ -1,13 +1,15 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 
 import type { Artwork } from "../src/artwork";
 import { createArtworkLoader } from "../src/artwork";
-import { fetchIllust, parseSessions } from "../src/pixiv";
+import { fetchIllust, fetchPages, parseSessions } from "../src/pixiv";
 import { selectImages } from "../src/render";
 import {
   AJAX,
   captureWarn,
   cookieOf,
+  countsOf,
+  cutBody,
   fixtures,
   json,
   stub,
@@ -63,13 +65,58 @@ describe("作品情報の取得", () => {
     const headers = new Headers(stub.calls[0]?.init?.headers);
     expect(headers.get("User-Agent")).toStartWith("Mozilla/5.0 (compatible; pixiv-embed/");
     expect(headers.get("Referer")).toBe("https://www.pixiv.net/");
+    expect(headers.get("Accept")).toBe("application/json");
     expect(stub.calls[0]?.init?.redirect).toBe("manual");
   });
 
-  test("全体公開でない作品は、取れても出さない", async () => {
+  test("応答の公開範囲が全体公開でない作品は、取れても出さない", async () => {
     stub.routes[`${AJAX}/900000003`] = () =>
       json({ ...tallJson, body: { ...tallJson.body, restrict: 1 } });
     expect(await load("900000003", "s")).toBeNull();
+  });
+
+  test.each([
+    ["error の無い 200", () => json({ body: tallJson.body })],
+    ["error が false の 500", () => json(tallJson, 500)],
+  ])("作品情報があっても、成功の応答でなければ使わない: %s", async (_name, route) => {
+    stub.routes[`${AJAX}/900000003`] = route;
+    await warningsOf(async () => {
+      expect(await fetchIllust("900000003", [])).toMatchObject({ ok: false });
+    });
+  });
+
+  test("要求した作品と違う作品の応答は使わない", async () => {
+    stub.routes[`${AJAX}/5`] = () => json(tallJson);
+    let result: unknown;
+    const lines = await warningsOf(async () => {
+      result = await fetchIllust("5", []);
+    });
+    expect(result).toMatchObject({ ok: false });
+    expect(lines).toEqual([expect.stringContaining("作品情報の形が違う")]);
+  });
+
+  test("画像の URL が無い作品情報と、ページの足りないか使えない一覧は、揃っていないものとして返す", async () => {
+    stub.routes[`${AJAX}/900000003`] = r18Missing;
+    const [first, second] = tallPagesJson.body;
+    const original = { regular: "https://i.pximg.net/img-original/img/2026/12/08/02/13/07/1.jpg" };
+    await warningsOf(async () => {
+      expect(await fetchIllust("900000003", [])).toMatchObject({ ok: true, partial: true });
+      for (const body of [[first], [first, { ...second, urls: original }]]) {
+        stub.routes[`${AJAX}/900000003/pages`] = () => json({ ...tallPagesJson, body });
+        expect(await fetchPages("900000003", 2, [])).toMatchObject({ ok: true, partial: true });
+      }
+    });
+  });
+
+  test("pixiv が応えなければ 10 秒で諦め、残りのアカウントでは試さない", async () => {
+    const timeout = spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.abort());
+    try {
+      await warningsOf(() => fetchIllust("900000003", parseSessions("a,b")));
+      expect(timeout.mock.calls).toEqual([[10_000]]);
+    } finally {
+      timeout.mockRestore();
+    }
+    expect(stub.calls).toEqual([]);
   });
 
   test("作品情報の取得とアカウントの試し直しは、1 つの締め切りを共有する", async () => {
@@ -117,6 +164,46 @@ describe("取得の失敗のログ", () => {
     expect(await warnings("900000003")).toEqual([
       "pixiv の illust/900000003 を取れない: エラーの応答 (HTTP 403、Content-Type: application/json、cf-mitigated: なし、cf-error-type: 1010、pixiv の形でない、error_code: 1010)",
     ]);
+  });
+
+  test.each([
+    [
+      "接続できない",
+      { "pixiv.failed.connect": 1 },
+      () => {
+        throw new TypeError("x");
+      },
+    ],
+    ["本文を読めない", { "pixiv.failed.read": 1 }, () => new Response(cutBody())],
+    [
+      "JSON でない",
+      { "pixiv.http403": 1, "pixiv.failed.notJson": 1 },
+      () => new Response("x", { status: 403 }),
+    ],
+    [
+      "エラーの応答",
+      { "pixiv.http404": 1, "pixiv.failed.error": 1 },
+      () => json({ error: true }, 404),
+    ],
+    ["応答の形が違う", { "pixiv.failed.shape": 1 }, () => json(null)],
+    ["作品情報の形が違う", { "pixiv.failed.shape": 1 }, () => json({ error: false })],
+  ])("失敗を理由ごとに /status の数に入れる: %s", async (_name, expected, route) => {
+    stub.routes[`${AJAX}/900000003`] = route;
+    expect(await countsOf(() => fetchIllust("900000003", []))).toEqual(expected);
+  });
+
+  test("画像の URL を返さなかったアカウントの数を /status の数に入れる", async () => {
+    stub.routes[`${AJAX}/900000003`] = r18Missing;
+    expect(await countsOf(() => fetchIllust("900000003", parseSessions("a,b")))).toEqual({
+      "pixiv.failed.session": 2,
+    });
+  });
+
+  test("数でない error_code はログに出さない", async () => {
+    stub.routes[`${AJAX}/900000003`] = () => json({ error_code: "PHPSESSID=secret" }, 403);
+    const lines = await warnings("900000003");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).not.toContain("secret");
   });
 
   test("pixiv の形でない JSON の 404 は、作品が無いときと別の警告になる", async () => {
@@ -192,6 +279,14 @@ describe("pixiv のアカウントの Cookie", () => {
     expect(urls()).toEqual([`${AJAX}/900000003`, `${AJAX}/900000003/pages`]);
     expect(cookieOf(0)).toBe("PHPSESSID=session1");
     expect(cookieOf(1)).toBe("PHPSESSID=session1");
+  });
+
+  test("値の前後の空白と改行、空の項目を除いて読む", () => {
+    expect(parseSessions("a\r\n\n b ,c\n")).toEqual([
+      { position: 1, value: "a" },
+      { position: 2, value: "b" },
+      { position: 3, value: "c" },
+    ]);
   });
 
   test("取得ごとに最初に使うアカウントをずらし、取れたらほかのアカウントは使わない", async () => {

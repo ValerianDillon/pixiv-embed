@@ -1,15 +1,18 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 
 import { fetchImage, isAllowedPximgPath, toPximgPath } from "../src/pximg";
-import { IMG_PATH, JPEG, stub, urls, useFetchStub, warningsOf } from "./helpers";
+import { countsOf, cutBody, IMG_PATH, JPEG, stub, urls, useFetchStub, warningsOf } from "./helpers";
 
 useFetchStub();
+
+const JPEG_TYPE = { "Content-Type": "image/jpeg" };
 
 describe("isAllowedPximgPath", () => {
   test.each([
     "img-master/img/2026/12/08/02/13/07/900000003_p0_master1200.jpg",
     "img-master/img/2026/12/08/02/13/07/900000003_p13_master1200.png",
     "img-master/img/2026/12/07/00/18/41/900000001_master1200.jpg",
+    "img-master/img/2026/12/07/00/18/41/123456789012_master1200.jpg",
     "img-master/img/2026/12/08/02/13/07/900000003-0123456789abcdef0123456789abcdef_p0_master1200.jpg",
   ])("許す: %s", (path) => {
     expect(isAllowedPximgPath(path)).toBe(true);
@@ -17,6 +20,9 @@ describe("isAllowedPximgPath", () => {
 
   test.each([
     "img-original/img/2026/12/08/02/13/07/900000003_p0.jpg",
+    "img-master/img/2026/12/08/02/13/07/900000003_p0_master1200.gif",
+    "img-master/img/2026/12/08/02/13/07/900000003_p0_master1200xjpg",
+    "img-master/img/2026/12/08/02/13/07/000000003_p0_master1200.jpg",
     "c/540x540_70/img-master/img/2026/12/08/02/13/07/900000003_p0_master1200.jpg",
     "img-master/img/2026/12/08/02/13/07/900000003_p0_square1200.jpg",
     "img-zip-ugoira/img/2026/12/07/00/18/41/900000001_ugoira1920x1080.zip",
@@ -64,21 +70,80 @@ describe("fetchImage", () => {
       data: JPEG,
     });
     expect(urls()).toEqual([`https://i.pximg.net/${IMG_PATH}`]);
-    expect(new Headers(stub.calls[0]?.init?.headers).get("Referer")).toBe("https://www.pixiv.net/");
+    const headers = new Headers(stub.calls[0]?.init?.headers);
+    expect(headers.get("Referer")).toBe("https://www.pixiv.net/");
+    // pixiv の画像のサーバは、User-Agent の無い要求を拒む。
+    expect(headers.get("User-Agent")).toStartWith("Mozilla/5.0 (compatible; pixiv-embed/");
     expect(stub.calls[0]?.init?.redirect).toBe("manual");
   });
 
-  test("ログには、画像のファイル名のハッシュを伏せた path を出す", async () => {
+  test.each([
+    ["HTTP 404", () => new Response("", { status: 404 })],
+    [
+      "接続できない (TypeError)",
+      () => {
+        throw new TypeError("secret detail");
+      },
+    ],
+    ["本文が空", () => new Response("", { headers: JPEG_TYPE })],
+    ["本文を読めない", () => new Response(cutBody(), { headers: JPEG_TYPE })],
+    [
+      "上限の 1024 バイトを超える",
+      () => new Response("x", { headers: { ...JPEG_TYPE, "Content-Length": "5000" } }),
+    ],
+    [
+      "上限の 1024 バイトを超える",
+      () => new Response(new Uint8Array(5000), { headers: JPEG_TYPE }),
+    ],
+  ])("ログの path では、画像のファイル名のハッシュを伏せる: %s", async (reason, route) => {
     const hashed =
       "img-master/img/2026/12/08/02/13/07/900000003-0123456789abcdef0123456789abcdef_p0_master1200.jpg";
-    stub.routes[`https://i.pximg.net/${hashed}`] = () => new Response("", { status: 404 });
+    stub.routes[`https://i.pximg.net/${hashed}`] = route;
+    let result: unknown;
     const lines = await warningsOf(async () => {
-      await fetchImage(hashed, 1024);
+      result = await fetchImage(hashed, 1024);
     });
-    expect(lines).toEqual([
-      "pixiv の画像 img-master/img/2026/12/08/02/13/07/900000003-<伏せた>_p0_master1200.jpg を取れない: HTTP 404",
-    ]);
-    expect(lines.join("")).not.toContain("0123456789abcdef");
+    expect(result).toBeNull();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("/900000003-<伏せた>_p0_master1200.jpg ");
+    expect(lines[0]).toEndWith(`: ${reason}`);
+  });
+
+  test.each([
+    ["image.fetched", () => new Response(JPEG, { headers: JPEG_TYPE })],
+    [
+      "image.failed.connect",
+      () => {
+        throw new TypeError("x");
+      },
+    ],
+    ["image.failed.http403", () => new Response("x", { status: 403 })],
+    ["image.failed.type", () => new Response("x", { headers: { "Content-Type": "text/html" } })],
+    ["image.failed.read", () => new Response(cutBody(), { headers: JPEG_TYPE })],
+    ["image.failed.empty", () => new Response("", { headers: JPEG_TYPE })],
+    ["image.tooLarge", () => new Response(new Uint8Array(2000), { headers: JPEG_TYPE })],
+  ])("結果を /status の数に 1 つだけ入れる: %s", async (name, route) => {
+    stub.routes[`https://i.pximg.net/${IMG_PATH}`] = route;
+    expect(await countsOf(() => fetchImage(IMG_PATH, 1024))).toEqual({ [name]: 1 });
+  });
+
+  test("形式の後ろに引数の付いた Content-Type の画像も取る", async () => {
+    stub.routes[`https://i.pximg.net/${IMG_PATH}`] = () =>
+      new Response(JPEG, { headers: { "Content-Type": "image/jpeg; charset=binary" } });
+    expect((await fetchImage(IMG_PATH, 1024))?.data).toEqual(JPEG);
+  });
+
+  test("画像のサーバが応えなければ 10 秒で諦める", async () => {
+    const timeout = spyOn(AbortSignal, "timeout");
+    try {
+      await fetchImage(IMG_PATH, 1024);
+      expect(timeout.mock.calls).toEqual([[10_000]]);
+      const [result] = timeout.mock.results;
+      expect(result?.type).toBe("return");
+      expect(stub.calls[0]?.init?.signal === result?.value).toBe(true);
+    } finally {
+      timeout.mockRestore();
+    }
   });
 
   test("許さない path は取りに行かない", async () => {

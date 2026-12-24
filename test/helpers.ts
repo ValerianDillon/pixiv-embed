@@ -3,8 +3,10 @@
 import type { Mock } from "bun:test";
 import { afterEach, beforeEach, spyOn } from "bun:test";
 
+import type { Artwork } from "../src/artwork";
 import type { IllustBody, PageBody } from "../src/pixiv";
 import { parseIllust, parsePages } from "../src/pixiv";
+import { status as processStatus } from "../src/stats";
 import ugoiraIllust from "./fixtures/illust-900000001.json";
 import manyIllust from "./fixtures/illust-900000002.json";
 import tallIllust from "./fixtures/illust-900000003.json";
@@ -88,6 +90,21 @@ export function captureWarn(): { lines: () => string[]; restore: () => void } {
   };
 }
 
+// 途中まで届いてから失敗する本文。
+export function cutBody(): ReadableStream {
+  let sent = false;
+  return new ReadableStream(
+    {
+      pull(controller) {
+        if (sent) controller.error(new Error("cut"));
+        else controller.enqueue(new Uint8Array(5));
+        sent = true;
+      },
+    },
+    { highWaterMark: 0 },
+  );
+}
+
 // fn を動かす間の console.warn の行を返す。
 export async function warningsOf(fn: () => Promise<unknown>): Promise<string[]> {
   const log = captureWarn();
@@ -97,6 +114,27 @@ export async function warningsOf(fn: () => Promise<unknown>): Promise<string[]> 
     log.restore();
   }
   return log.lines();
+}
+
+// 900000002 の作品を、pageCount ページの作品にしたもの。
+export function artworkOf(pageCount: number, extra: Partial<IllustBody> = {}): Artwork {
+  const { many } = fixtures;
+  const pages = Array.from({ length: pageCount }, (_, n) => ({
+    width: 1,
+    height: 1,
+    urls: { regular: many.urls.regular?.replace("_p0_", `_p${n}_`) ?? null },
+  }));
+  return { illust: { ...many, pageCount, ...extra }, pages };
+}
+
+// fn を動かす間に増えた /status の数を、名前ごとに返す。数はプロセスで共有するので、前後の差を取る。
+export async function countsOf(fn: () => Promise<unknown>): Promise<Record<string, number>> {
+  const before = processStatus(undefined).counts;
+  await warningsOf(fn);
+  const added = Object.entries(processStatus(undefined).counts).map(
+    ([name, n]) => [name, n - (before[name] ?? 0)] as const,
+  );
+  return Object.fromEntries(added.filter(([, n]) => n > 0));
 }
 
 function must<T>(value: T | null): T {
