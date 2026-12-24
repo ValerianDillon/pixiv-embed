@@ -4,16 +4,14 @@ import type { APIMessageTopLevelComponent } from "discord.js";
 
 import type { Artwork, ArtworkLoader } from "./artwork";
 import type { FetchedImage } from "./pximg";
-import { fetchImage } from "./pximg";
 import type { ReplyInput } from "./render";
 import { continuationBody, replyBody, selectImages, showsFullContent, tailBody } from "./render";
 import type { ArtworkRef } from "./urls";
 
 // 1 通の返信に載せる画像の上限。Discord の文書にある、1 通の添付と、1 つの Media Gallery の画像の上限 (どちらも 10) に合わせる。
 const MAX_IMAGES = 10;
-// 添付の上限は 1 ファイル 20 MiB (Discord の文書の Uploading Files)、メッセージを送る要求の全体で 25 MiB (Create Message) である。
-// master1200 は 1 枚あたり数百 KB なので、上限より小さく置いて、超える画像は省く。
-export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+// 1 通に添付する画像の合計の上限。Discord の上限は、本文を含む、メッセージを送る要求の全体で 25 MiB (文書の Create Message) なので、
+// それより小さく置く。
 export const MAX_TOTAL_IMAGE_BYTES = 24 * 1024 * 1024;
 
 export interface ChannelContext {
@@ -52,18 +50,14 @@ export interface Reply extends ReplyPayload {
 }
 
 // artwork は、その画像を出す返信に使う作品情報である。取得そのものには使わない (src/imageCache.ts)。
-export type ImageFetcher = (
-  path: string,
-  maxBytes: number,
-  artwork: Artwork,
-) => Promise<FetchedImage | null>;
+export type ImageFetcher = (path: string, artwork: Artwork) => Promise<FetchedImage | null>;
 
 // 作品情報を取れなければ null を返し、返信しない。削除、非公開、全体公開でない作品、pixiv に届かないときがここに来る。
 export async function buildReply(
   ref: ArtworkRef,
   loader: ArtworkLoader,
   ctx: ChannelContext,
-  fetchImg: ImageFetcher = fetchImage,
+  fetchImg: ImageFetcher,
 ): Promise<Reply | null> {
   const artwork = await loader.load(ref.id);
   if (artwork === null) return null;
@@ -152,7 +146,7 @@ interface PackedBatch {
 }
 
 // paths の画像を順に、1 通に 10 枚までと 1 通の合計の上限までを詰める。合計の上限に入らなかった画像は、
-// 捨てずに次の返信の最初に回す。1 枚の上限を超える画像と取れなかった画像は省き、missing に数える。
+// 捨てずに次の返信の最初に回す。取れなかった画像 (1 枚の上限を超えたものを含む) は省き、missing に数える。
 // 順に取る。並べて取ると、1 通に入らない画像まで先に取ってメモリに抱えるため。
 function imagePacker(
   paths: string[],
@@ -178,7 +172,7 @@ function imagePacker(
         const path = paths[cursor] as string;
         cursor += 1;
         // eslint-disable-next-line no-await-in-loop
-        const image = await fetchImg(path, MAX_IMAGE_BYTES, artwork);
+        const image = await fetchImg(path, artwork);
         if (image === null) {
           batch.attempted.push(path);
           batch.missing += 1;

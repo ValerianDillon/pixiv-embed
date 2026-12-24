@@ -7,7 +7,7 @@ import { fixtures } from "./helpers";
 
 const { tall, tallPages, ugoira } = fixtures;
 
-const failedPages = (): FetchResult<PageBody[]> => ({ ok: false, message: "HTTP 500" });
+const failedPages = (): FetchResult<PageBody[]> => ({ ok: false });
 const gotPages = (): FetchResult<PageBody[]> => ({ ok: true, body: tallPages });
 
 // pixiv への取得を数えるだけの偽物。応答は試験ごとに差し替える。
@@ -108,7 +108,7 @@ describe("作品情報の保存", () => {
   });
 
   test("取得に失敗した作品情報は保存せず、次は取り直す", async () => {
-    const { fetchers, count } = fakeFetchers(() => ({ ok: false, message: "HTTP 404" }));
+    const { fetchers, count } = fakeFetchers(() => ({ ok: false }));
     const loader = createArtworkLoader([], fetchers);
     expect(await loader.load("404")).toBeNull();
     expect(await loader.load("404")).toBeNull();

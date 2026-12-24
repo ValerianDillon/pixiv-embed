@@ -44,7 +44,7 @@ describe("extractLinks", () => {
     ["招待リンクはほかのリンクとして数える", "discord.gg/abc", true],
     ["招待リンクはほかのリンクとして数える", "Discord.GG/abc", true],
     ["招待リンクはほかのリンクとして数える", "discord.com/invite/abc", true],
-    ["招待コードが無ければ数えない", "discord.gg のサーバ", false],
+    ["host の後ろに / が無ければ数えない", "discord.gg のサーバ", false],
   ])("https の無い Discord の%s: %s", (_name, text, hasOtherLinks) => {
     expect(extractLinks(`https://www.pixiv.net/artworks/1 ${text}`)).toEqual({
       artworks: [{ id: "1", page: null }],

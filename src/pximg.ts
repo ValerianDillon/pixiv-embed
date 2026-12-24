@@ -17,6 +17,9 @@ const ALLOWED_IMAGE_TYPES: ReadonlySet<string> = new Set(["image/jpeg", "image/p
 
 // 1 枚の取得を待つ時間。作品ごとの処理は同時に数件しか動かないので、遅い画像が枠を握り続けないよう区切る。
 const IMAGE_TIMEOUT_MS = 10_000;
+// 添付の上限は 1 ファイル 20 MiB (Discord の文書の Uploading Files) である。
+// master1200 は 1 枚あたり数百 KB なので、上限より小さく置いて、超える画像は省く。
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 
 export function isAllowedPximgPath(path: string): boolean {
   return ALLOWED_PATH.test(path);
@@ -41,7 +44,10 @@ export interface FetchedImage {
 
 // path は toPximgPath が返したもの。取れなければ null を返し、呼び出し側はその画像を省く。
 // maxBytes を超える画像は、本文を最後まで読まずに捨てる。
-export async function fetchImage(path: string, maxBytes: number): Promise<FetchedImage | null> {
+export async function fetchImage(
+  path: string,
+  maxBytes: number = MAX_IMAGE_BYTES,
+): Promise<FetchedImage | null> {
   if (!isAllowedPximgPath(path)) return null;
   let res: Response;
   try {

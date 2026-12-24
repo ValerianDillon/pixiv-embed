@@ -12,14 +12,14 @@ function loaderOf(artwork: Artwork | null): ArtworkLoader {
   return { load: async () => artwork };
 }
 
-// 取りに来た path と上限を記録し、size (関数ならページごとの値) バイトの画像を返す偽物。
+// 取りに来た path を記録し、size (関数ならページごとの値) バイトの画像を返す偽物。
 function imagesOf(size: number | ((page: number) => number) = 3, fail: string[] = []) {
-  const requests: { path: string; maxBytes: number }[] = [];
-  const fetcher: ImageFetcher = async (path, maxBytes) => {
-    requests.push({ path, maxBytes });
+  const requests: string[] = [];
+  const fetcher: ImageFetcher = async (path) => {
+    requests.push(path);
     const page = Number(/_p(\d+)_/.exec(path)?.[1]);
     const bytes = typeof size === "number" ? size : size(page);
-    if (fail.includes(path) || bytes > maxBytes) return null;
+    if (fail.includes(path)) return null;
     return { name: path.slice(path.lastIndexOf("/") + 1), data: new Uint8Array(bytes) };
   };
   return { fetcher, requests };
@@ -103,17 +103,19 @@ describe("buildReply", () => {
   });
 
   test("作品を取れなければ返信しない", async () => {
-    expect(await buildReply({ id: "404", page: null }, loaderOf(null), plain)).toBeNull();
+    expect(
+      await buildReply({ id: "404", page: null }, loaderOf(null), plain, imagesOf().fetcher),
+    ).toBeNull();
   });
 
   test("画像を取るあいだにチャンネルの年齢制限が外されたら、R-18 の画像と本文を出さない返信に組み直す", async () => {
     let restricted = true;
     const { fetcher, requests } = imagesOf();
     const used: Artwork[] = [];
-    const flipping: ImageFetcher = async (path, maxBytes, artwork) => {
+    const flipping: ImageFetcher = async (path, artwork) => {
       restricted = false;
       used.push(artwork);
-      return fetcher(path, maxBytes, artwork);
+      return fetcher(path, artwork);
     };
     const reply = await buildReply(
       { id: "900000003", page: null },
@@ -134,9 +136,9 @@ describe("buildReply", () => {
   test("全年齢の作品は、年齢制限が外されても取り直さない", async () => {
     let restricted = true;
     const { fetcher, requests } = imagesOf();
-    const flipping: ImageFetcher = async (path, maxBytes, artwork) => {
+    const flipping: ImageFetcher = async (path, artwork) => {
       restricted = false;
-      return fetcher(path, maxBytes, artwork);
+      return fetcher(path, artwork);
     };
     const reply = await buildReply(
       { id: "900000003", page: null },
@@ -148,7 +150,7 @@ describe("buildReply", () => {
     expect(reply?.files).toHaveLength(2);
   });
 
-  test("1 枚の上限を渡し、1 通の合計の上限に入らない画像は次の返信に回す", async () => {
+  test("1 通の合計の上限に入らない画像は次の返信に回す", async () => {
     // 7 MiB の画像は 3 枚で 21 MiB。4 枚目は 1 通の 24 MiB に入らないので、続きの最初に回す。
     const seven = imagesOf(7 * MiB);
     const reply = await buildReply(
@@ -158,7 +160,7 @@ describe("buildReply", () => {
       seven.fetcher,
     );
     expect(names(reply?.files)).toEqual([0, 1, 2].map((n) => `900000002_p${n}_master1200.jpg`));
-    expect(seven.requests.map((r) => r.maxBytes)).toEqual([8 * MiB, 8 * MiB, 8 * MiB, 8 * MiB]);
+    expect(seven.requests).toHaveLength(4);
     expect(reply?.complete).toBe(true);
     expect(JSON.stringify(reply?.body)).toContain("全 14 枚 (続きは別の返信で表示)");
     const parts = await drain(reply);
@@ -418,8 +420,8 @@ describe("buildReply", () => {
     let restricted = true;
     const inner = imagesOf();
     // 続きの画像を取ったところで年齢制限を外す。
-    const fetcher: ImageFetcher = async (path, maxBytes, artwork) => {
-      const image = await inner.fetcher(path, maxBytes, artwork);
+    const fetcher: ImageFetcher = async (path, artwork) => {
+      const image = await inner.fetcher(path, artwork);
       if (path.includes("_p13_")) restricted = false;
       return image;
     };
@@ -431,7 +433,7 @@ describe("buildReply", () => {
     );
     expect(reply?.files).toHaveLength(10);
     expect(await nextPart(reply)).toBeNull();
-    expect(inner.requests.map((r) => r.path)).toContain(manyPath(13));
+    expect(inner.requests).toContain(manyPath(13));
   });
 
   test("画像を出さない返信には、続きを付けない", async () => {

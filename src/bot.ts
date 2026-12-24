@@ -39,7 +39,7 @@ import { fetchImage } from "./pximg";
 import type { ReplyGroup } from "./render";
 import { DELETE_BUTTON_PREFIX, deleteRow, parseDeleteId } from "./render";
 import type { ImageFetcher, Reply, ReplyPayload } from "./responder";
-import { buildReply, MAX_IMAGE_BYTES } from "./responder";
+import { buildReply } from "./responder";
 import { tally } from "./stats";
 import type { ArtworkRef, ExtractedLinks } from "./urls";
 import { extractLinks, MAX_ARTWORKS_PER_MESSAGE } from "./urls";
@@ -123,7 +123,7 @@ export function replyOptions(
   };
 }
 
-// 返信 1 件の送信 (送信の制限の待ちと送り直しを含む) の締め切り。画像を合わせて 8 MiB 近く送るのに足りる長さにする。
+// 返信 1 件の送信 (送信の制限の待ちと送り直しを含む) の締め切り。1 枚あたり数百 KB の画像を 10 枚送るのに足りる長さにする。
 const SEND_TIMEOUT_MS = 20_000;
 // これより長く待たせる Discord の送信の制限は、待たずに失敗させる。
 const MAX_RATE_LIMIT_WAIT_MS = 5000;
@@ -545,7 +545,7 @@ export function createClient(deps: BotDeps): Client {
   // 返信) が間に入ると、その返信も消してしまうため。
   const answering = new Set<string>();
   setInterval(() => rate.sweep(), SWEEP_INTERVAL_MS).unref();
-  const fetchImg = deps.fetchImage ?? cachingFetcher(fetchImage, MAX_IMAGE_BYTES);
+  const fetchImg = deps.fetchImage ?? cachingFetcher(fetchImage);
 
   // 同じメッセージにほかの処理が返信していなければ answer を呼ぶ。返信しているなら null を返す。
   async function answerAlone(

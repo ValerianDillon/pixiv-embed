@@ -80,7 +80,7 @@ describe("fetchImage", () => {
     expect(urls()).toEqual([`https://i.pximg.net/${IMG_PATH}`]);
     const headers = new Headers(stub.calls[0]?.init?.headers);
     expect(headers.get("Referer")).toBe("https://www.pixiv.net/");
-    // pixiv の画像のサーバは、User-Agent の無い要求を拒む。
+    // pixiv の画像のサーバは、curl の既定の User-Agent に 403 を返した。
     expect(headers.get("User-Agent")).toStartWith("Mozilla/5.0 (compatible; pixiv-embed/");
     expect(stub.calls[0]?.init?.redirect).toBe("manual");
   });
@@ -218,6 +218,18 @@ describe("fetchImage", () => {
     // 塊が読んだ順に並ぶ。
     expect([0, 599, 600, 1799, 2400, 2999].map((i) => whole?.data[i])).toEqual([1, 1, 2, 3, 5, 5]);
     expect(cancelled).toBe(false);
+  });
+
+  test("既定では 1 枚 8 MiB まで取る", async () => {
+    let size = 8 * 1024 * 1024;
+    stub.routes[`https://i.pximg.net/${IMG_PATH}`] = () =>
+      new Response("x", { headers: { ...JPEG_TYPE, "Content-Length": String(size) } });
+    expect((await fetchImage(IMG_PATH))?.data).toHaveLength(1);
+    size += 1;
+    const lines = await warningsOf(async () => {
+      expect(await fetchImage(IMG_PATH)).toBeNull();
+    });
+    expect(lines).toEqual([`pixiv の画像 ${IMG_PATH} を取らない: 上限の 8388608 バイトを超える`]);
   });
 
   test("Content-Length が上限を超えていれば読まずに捨てる", async () => {
