@@ -72,6 +72,13 @@ const oversizeHeader = () =>
 const oversizeBody = () => new Response(new Uint8Array(5000), { headers: JPEG_TYPE });
 
 describe("fetchImage", () => {
+  test("ログインしたユーザーだけに公開された作品の画像は、添付のファイル名から 32 桁の英数字を除く", async () => {
+    const path =
+      "img-master/img/2026/12/08/02/13/07/900000003-0123456789abcdef0123456789abcdef_p1_master1200.jpg";
+    stub.routes[`https://i.pximg.net/${path}`] = () => new Response("x", { headers: JPEG_TYPE });
+    expect((await fetchImage(path))?.name).toBe("900000003_p1_master1200.jpg");
+  });
+
   test("i.pximg.net から Referer を付け、リダイレクトに従わずに取る", async () => {
     expect(await fetchImage(IMG_PATH, 1024)).toEqual({
       name: "900000003_p0_master1200.jpg",

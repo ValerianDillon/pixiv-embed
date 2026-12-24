@@ -111,7 +111,7 @@ export async function fetchImage(
     offset += chunk.byteLength;
   }
   tally("image.fetched");
-  return { name: path.slice(path.lastIndexOf("/") + 1), data };
+  return { name: path.slice(path.lastIndexOf("/") + 1).replace(SECRET_SUFFIX, ""), data };
 }
 
 async function cancelBody(res: Response): Promise<void> {
@@ -122,8 +122,11 @@ async function cancelBody(res: Response): Promise<void> {
   }
 }
 
-// ログに出す path。ログインしたユーザーだけに公開された作品の画像のファイル名に付く 16 進 32 桁は、それを知れば
-// ログインせずに画像を取れるので、伏せる。作品 ID、日時、ページは残し、どの画像かを分かるようにする。
+// ログインしたユーザーだけに公開された作品の画像のファイル名に付く 16 進 32 桁。画像の URL のうち推測できない部分で、
+// URL が分かればログインせずに pixiv から画像を取れるので、ログにも、Discord に添付するファイル名にも出さない。
+const SECRET_SUFFIX = /-[0-9a-f]{32}(?=_)/;
+
+// ログに出す path。作品 ID、日時、ページは残し、どの画像かを分かるようにする。
 export function logPath(path: string): string {
-  return path.replace(/-[0-9a-f]{32}(?=_)/, "-<伏せた>");
+  return path.replace(SECRET_SUFFIX, "-<伏せた>");
 }
