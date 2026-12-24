@@ -27,6 +27,10 @@ describe("extractLinks", () => {
       "_https://www.pixiv.net/artworks/5_ と",
       "~~https://www.pixiv.net/artworks/5~~",
       "https://www.pixiv.net/artworks/5、すごい",
+      "見て: https://www.pixiv.net/artworks/5!?",
+      "https://www.pixiv.net/artworks/5, と",
+      "'https://www.pixiv.net/artworks/5'; と",
+      "[https://www.pixiv.net/artworks/5]: と",
     ]) {
       expect(extractLinks(content)).toEqual({
         artworks: [{ id: "5", page: null }],
@@ -36,12 +40,38 @@ describe("extractLinks", () => {
     }
   });
 
-  test("https の無い Discord の招待リンクも、ほかのリンクとして数える", () => {
-    expect(extractLinks("https://www.pixiv.net/artworks/1 discord.gg/abc")).toEqual({
+  test.each([
+    ["招待リンクはほかのリンクとして数える", "discord.gg/abc", true],
+    ["招待リンクはほかのリンクとして数える", "Discord.GG/abc", true],
+    ["招待リンクはほかのリンクとして数える", "discord.com/invite/abc", true],
+    ["招待コードが無ければ数えない", "discord.gg のサーバ", false],
+  ])("https の無い Discord の%s: %s", (_name, text, hasOtherLinks) => {
+    expect(extractLinks(`https://www.pixiv.net/artworks/1 ${text}`)).toEqual({
       artworks: [{ id: "1", page: null }],
-      hasOtherLinks: true,
+      hasOtherLinks,
       omitted: 0,
     });
+  });
+
+  test("コードやスポイラーの外にある URL には応える", () => {
+    for (const content of [
+      "||a|| https://www.pixiv.net/artworks/5 ||b||",
+      "```\na\n``` https://www.pixiv.net/artworks/5 ```\nb\n```",
+      "||a||https://www.pixiv.net/artworks/5",
+    ])
+      expect(extractLinks(content).artworks).toEqual([{ id: "5", page: null }]);
+  });
+
+  test("http、末尾の /、言語の地域、3 桁のページ番号の付いた作品ページの URL を取り出す", () => {
+    expect(extractLinks("http://www.pixiv.net/artworks/5").artworks).toEqual([
+      { id: "5", page: null },
+    ]);
+    expect(extractLinks("https://www.pixiv.net/zh-tw/artworks/5/").artworks).toEqual([
+      { id: "5", page: null },
+    ]);
+    expect(extractLinks("https://www.pixiv.net/artworks/5/150").artworks).toEqual([
+      { id: "5", page: 150 },
+    ]);
   });
 
   test("ドメインが ASCII でない URL も、ほかのリンクとして数える", () => {
@@ -76,13 +106,17 @@ describe("extractLinks", () => {
   test("<URL>、||URL||、コードの中の URL には応えず、ほかのリンクとして数える", () => {
     for (const content of [
       "<https://www.pixiv.net/artworks/6>",
+      "<http://www.pixiv.net/artworks/6>",
       "||https://www.pixiv.net/artworks/6||",
+      "||1 行目\nhttps://www.pixiv.net/artworks/6\n3 行目||",
       "`https://www.pixiv.net/artworks/6`",
       "```\nhttps://www.pixiv.net/artworks/6\n```",
       // コードの中の || は、後のスポイラーの || と組にならない。
       "```js\na || b\n```\n||https://www.pixiv.net/artworks/6||",
       "`a || b` ||https://www.pixiv.net/artworks/6||",
       "``fetch(`https://www.pixiv.net/artworks/6`)``",
+      // 長いコードの後でも、スポイラーの位置がずれない。
+      `\`${"a".repeat(200)}\` ||https://www.pixiv.net/artworks/6||`,
     ]) {
       expect(extractLinks(content)).toEqual({ artworks: [], hasOtherLinks: true, omitted: 0 });
     }
@@ -102,14 +136,26 @@ describe("extractLinks", () => {
     "https://www.pixiv.net/artworks/1234567890123",
     "https://evil.example/artworks/1",
     "https://www.pixiv.net.evil.example/artworks/1",
+    "https://evilpixiv.net/artworks/1",
+    "https://www.pixiv.net/novel/artworks/1",
+    "https://www.pixiv.net/artworks/1/2/3",
+    "https://www.pixiv.net/users/1?illust_id=5",
+    // 作品 ID は取得する URL の path に入るので、旧形式の URL でも数字だけを受け付ける。
+    "https://www.pixiv.net/member_illust.php?illust_id=5/../../../logout.php",
   ])("作品 ID として扱えない URL には応えず、ほかのリンクとして数える: %s", (content) => {
     expect(extractLinks(content)).toEqual({ artworks: [], hasOtherLinks: true, omitted: 0 });
   });
 
-  test("範囲外のページ番号は指定なしとして扱う", () => {
-    expect(extractLinks("https://www.pixiv.net/artworks/8/0").artworks).toEqual([
+  test.each([0, 10_000])("範囲外のページ番号 (%d) は指定なしとして扱う", (page) => {
+    expect(extractLinks(`https://www.pixiv.net/artworks/8/${page}`).artworks).toEqual([
       { id: "8", page: null },
     ]);
+  });
+
+  test("同じ URL の繰り返しは、ほかのリンクとして数えない", () => {
+    expect(
+      extractLinks("https://www.pixiv.net/artworks/9 https://www.pixiv.net/artworks/9"),
+    ).toEqual({ artworks: [{ id: "9", page: null }], hasOtherLinks: false, omitted: 0 });
   });
 
   test("URL の無い本文には何も返さない", () => {

@@ -68,6 +68,26 @@ describe("WorkQueue", () => {
     expect(order).toEqual(["first", "second"]);
   });
 
+  test("待った順に動かし、枠を渡した後も同時に動かす数を守る", async () => {
+    const queue = new WorkQueue(1, 5);
+    const order: number[] = [];
+    let running = 0;
+    let most = 0;
+    const task = (n: number) => async () => {
+      running += 1;
+      most = Math.max(most, running);
+      order.push(n);
+      await new Promise(setImmediate);
+      running -= 1;
+    };
+    const waited = [1, 2, 3].map((n) => queue.run(task(n)));
+    await waited[0];
+    // 1 の枠を 2 に渡した後に加える。
+    await Promise.all([...waited, queue.run(task(4)), queue.run(task(5))]);
+    expect(order).toEqual([1, 2, 3, 4, 5]);
+    expect(most).toBe(1);
+  });
+
   test("失敗した task の後も枠を空ける", async () => {
     const queue = new WorkQueue(1, 0);
     await expect(queue.run(async () => Promise.reject(new Error("x")))).rejects.toThrow("x");
@@ -83,8 +103,21 @@ describe("UserRateLimit", () => {
     expect(limit.take("a")).toBe(true);
     expect(limit.take("a")).toBe(false);
     expect(limit.take("b")).toBe(true);
+    // ほかの人を数えても、前の人の回数を忘れない。
+    expect(limit.take("a")).toBe(false);
     now = 1000;
     expect(limit.take("a")).toBe(true);
+  });
+
+  test("窓から出た回数だけを数えなくする", () => {
+    let now = 0;
+    const limit = new UserRateLimit(2, 1000, () => now);
+    limit.take("a");
+    now = 500;
+    limit.take("a");
+    now = 1000;
+    expect(limit.take("a")).toBe(true);
+    expect(limit.take("a")).toBe(false);
   });
 
   test("断ったときは記録の期限を延ばさず、最後に応えてから窓が過ぎれば掃除で消す", () => {

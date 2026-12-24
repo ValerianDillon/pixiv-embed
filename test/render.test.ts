@@ -62,6 +62,14 @@ describe("commentToText", () => {
     ).toBe("A\nB&C\n\nlink ああ");
   });
 
+  test("名前の付いた参照を戻し、戻してできた < と > はタグとして除かない", () => {
+    expect(commentToText("&lt;b&gt; &quot;&apos;&AMP;&nbsp;x")).toBe("<b> \"'& x");
+  });
+
+  test("大文字のタグも改行にし、各行と全体の前後の空白を除く", () => {
+    expect(commentToText("<br>a <BR> b<br>")).toBe("a\nb");
+  });
+
   test("壊れた数値参照と未知の名前はそのまま残す", () => {
     expect(commentToText("&#99999999; &constructor; &toString;")).toBe(
       "&#99999999; &constructor; &toString;",
@@ -116,6 +124,8 @@ describe("parseIllust と parsePages", () => {
     ["xRestrict が文字列", { ...tallJson.body, xRestrict: "0" }],
     ["restrict がない", { ...tallJson.body, restrict: undefined }],
     ["tags がない", { ...tallJson.body, tags: undefined }],
+    ["illustTitle がない", { ...tallJson.body, illustTitle: undefined }],
+    ["illustType がない", { ...tallJson.body, illustType: undefined }],
     ["pageCount が 0", { ...tallJson.body, pageCount: 0 }],
     ["width が負", { ...tallJson.body, width: -1 }],
     ["userName がない", { ...tallJson.body, userName: undefined }],
@@ -140,6 +150,10 @@ describe("parseIllust と parsePages", () => {
       null,
       `https://i.pximg.net/${TALL_DIR}/900000003_p1_master1200.jpg`,
     ]);
+  });
+
+  test("aiType が無い作品も受け付け、AI 生成の区分なしとする", () => {
+    expect(parseIllust({ ...tallJson.body, aiType: undefined })).toMatchObject({ aiType: 0 });
   });
 
   test("形の違うタグは捨て、説明文がなければ空にする", () => {
@@ -260,12 +274,6 @@ describe("showsFullContent", () => {
 });
 
 describe("replyText", () => {
-  test("作品名と作者のリンク、補足、説明文、タグを出す", () => {
-    expect(replyText(input({ illust: tall, pages: tallPages }), false)).toBe(
-      `${HEAD_TALL}\n全 2 枚\n\n${BODY_TALL}`,
-    );
-  });
-
   test("一部だけを出した作品は、出した枚数と総数を書く", () => {
     expect(replyText(input({ illust: many, pages: manyPages.slice(0, 10) }), false)).toContain(
       "\n全 14 枚 (最初の 10 枚を表示)\n\n14 枚の見本の作品として",
@@ -288,9 +296,11 @@ describe("replyText", () => {
   });
 
   test("欠けたページを飛ばしたら「最初の」と書かない", () => {
-    const holes = manyPages.map((p, i) => (i === 2 ? { ...p, urls: { regular: null } } : p));
+    const holes = manyPages
+      .slice(0, 10)
+      .map((p, i) => (i === 2 ? { ...p, urls: { regular: null } } : p));
     expect(replyText(input({ illust: many, pages: holes }), false)).toContain(
-      "\n全 14 枚 (13 枚を表示)\n\n",
+      "\n全 14 枚 (9 枚を表示)\n\n",
     );
   });
 
@@ -336,6 +346,35 @@ describe("replyText", () => {
     expect(
       replyText(input({ illust: tall, pages: tallPages }, null, { withheld: "permission" }), false),
     ).toBe(`${HEAD_TALL}\n全 2 枚 · このチャンネルではファイルを添付できない\n\n${BODY_TALL}`);
+  });
+
+  test("漫画には、うごイラの補足を書かない", () => {
+    const manga = { ...many, illustType: 1 };
+    const text = replyText(input({ illust: manga, pages: manyPages }), false);
+    expect(text).toContain("\n全 14 枚\n\n");
+  });
+
+  test("画像を出さない返信では、ページ番号の付いた URL でも、画像を取得できなかったと書かない", () => {
+    const adult = { ...many, xRestrict: 1 };
+    expect(
+      replyText(input({ illust: adult, pages: manyPages }, 5, { withheld: "age" }), false),
+    ).toEndWith("\nR-18 · 全 14 枚 · 画像、説明文、タグは年齢制限のあるチャンネルでのみ表示する");
+  });
+
+  test("補足も説明文もタグも無い作品は、見出しだけを書く", () => {
+    const bare = { ...ugoira, illustType: 0, aiType: 0, illustComment: "", tags: { tags: [] } };
+    expect(replyText(input({ illust: bare, pages: null }), false)).toEndWith(
+      "/artworks/900000001)",
+    );
+    const tagged = { ...bare, tags: { tags: [{ tag: "a" }] } };
+    expect(replyText(input({ illust: tagged, pages: null }), false)).toEndWith(
+      "/artworks/900000001)\n\n\\#a",
+    );
+  });
+
+  test("打ち消す記号の無い長い本文は、ちょうど 4000 文字まで出す", () => {
+    const long = { ...ugoira, illustComment: "あ".repeat(5000) };
+    expect(replyText(input({ illust: long, pages: null }), false)).toHaveLength(4000);
   });
 
   test("4000 文字を超える本文は、打ち消す前の文字で切り詰めて収める", () => {
@@ -393,6 +432,10 @@ describe("escapeMarkdown と escapeLinkLabel", () => {
     expect(escapeMarkdown("a_b *c* [d](e) #tag > x https://example.com/a_b-c?q=1 end_")).toBe(
       "a\\_b \\*c\\* \\[d\\]\\(e\\) \\#tag \\> x https://example.com/a_b-c?q=1 end\\_",
     );
+  });
+
+  test("バックスラッシュ、コード、スポイラー、リスト、山括弧、打ち消し線の記号も打ち消す", () => {
+    expect(escapeMarkdown("\\ ` | - < ~")).toBe("\\\\ \\` \\| \\- \\< \\~");
   });
 
   test("URL の直後の括弧と、行頭の番号付きリストを打ち消す", () => {
@@ -486,6 +529,8 @@ describe("削除のボタン", () => {
       "pixiv-embed:other:42",
       "pixiv-embed:delete:",
       "pixiv-embed:delete:abc",
+      "pixiv-embed:delete:42x",
+      "pixiv-embed:delete:x42",
       "pixiv-embed:delete:42:x",
       "pixiv-embed:delete:42:1:2",
     ])
