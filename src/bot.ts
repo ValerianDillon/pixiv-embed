@@ -166,8 +166,8 @@ export async function postReply(
     })) as { id: string };
     return created.id;
   } catch (error) {
-    // discord.js は中断の理由を渡さず、送信中の中断を AbortError、順番待ちの中断を名前の無い Error にする。どちらも、
-    // ログで時間切れと分かるよう、締め切りのエラーに直す。
+    // discord.js は中断の理由を渡さない。送信中と、送信の制限の待ちの後の中断は AbortError、同じチャンネルへの前の送信を
+    // 待つあいだの中断はただの Error になる。どちらも、ログで時間切れと分かるよう、締め切りのエラーに直す。
     throw controller.signal.aborted ? controller.signal.reason : error;
   } finally {
     clearTimeout(timer);
