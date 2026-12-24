@@ -101,7 +101,9 @@ describe("作品情報の取得", () => {
     const original = { regular: "https://i.pximg.net/img-original/img/2026/12/08/02/13/07/1.jpg" };
     await warningsOf(async () => {
       expect(await fetchIllust("900000003", [])).toMatchObject({ ok: true, partial: true });
-      for (const body of [[first], [first, { ...second, urls: original }]]) {
+      const hole = { ...second, urls: { regular: null } };
+      // 最後の一覧は、ページ数より多いが、2 ページ目の URL が無い。
+      for (const body of [[first], [first, { ...second, urls: original }], [first, hole, second]]) {
         stub.routes[`${AJAX}/900000003/pages`] = () => json({ ...tallPagesJson, body });
         expect(await fetchPages("900000003", 2, [])).toMatchObject({ ok: true, partial: true });
       }

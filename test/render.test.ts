@@ -434,7 +434,7 @@ describe("escapeMarkdown と escapeLinkLabel", () => {
     );
   });
 
-  test("書式に使う記号のどれも打ち消す", () => {
+  test("バックスラッシュ、コード、スポイラー、リスト、山括弧、打ち消し線の記号も打ち消す", () => {
     expect(escapeMarkdown("\\ ` | - < ~")).toBe("\\\\ \\` \\| \\- \\< \\~");
   });
 
