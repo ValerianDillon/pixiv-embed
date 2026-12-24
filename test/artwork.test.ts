@@ -44,21 +44,22 @@ describe("作品情報の保存", () => {
   });
 
   test("計算機の時計が戻っても、10 分を過ぎた作品情報は使わない", async () => {
-    const { fetchers, count } = fakeFetchers(() => ({ ok: true, body: tall }));
-    const loader = createArtworkLoader([], fetchers);
-    const start = { wall: Date.now(), monotonic: performance.now() };
-    const wall = spyOn(Date, "now").mockReturnValue(start.wall);
-    const monotonic = spyOn(performance, "now").mockReturnValue(start.monotonic);
+    const minute = 60 * 1000;
+    const wall = spyOn(Date, "now").mockReturnValue(100 * minute);
+    const monotonic = spyOn(performance, "now").mockReturnValue(0);
     try {
+      const { fetchers, count } = fakeFetchers(() => ({ ok: true, body: tall }));
+      const loader = createArtworkLoader([], fetchers);
       await loader.load("900000003");
-      wall.mockReturnValue(start.wall - 60 * 60 * 1000);
-      monotonic.mockReturnValue(start.monotonic + 10 * 60 * 1000);
+      // 10 分が過ぎるあいだに、時計を 1 時間戻す。
+      wall.mockReturnValue(50 * minute);
+      monotonic.mockReturnValue(10 * minute);
       await loader.load("900000003");
+      expect(count.illust).toBe(2);
     } finally {
       wall.mockRestore();
       monotonic.mockRestore();
     }
-    expect(count.illust).toBe(2);
   });
 
   test("同じ作品を並行して求められたら取得を共有し、先に始めた取得が新しい年齢区分を上書きしない", async () => {

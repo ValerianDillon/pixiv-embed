@@ -211,7 +211,7 @@ describe("メッセージへの返信", () => {
   });
 
   test("応えた作品は、1 分が過ぎたら回数から外す", async () => {
-    let now = performance.now();
+    let now = 0;
     const clock = spyOn(performance, "now").mockImplementation(() => now);
     try {
       const discord = new FakeDiscord({ artworks });
