@@ -7,18 +7,17 @@ import type { Artwork } from "../src/artwork";
 import { parseIllust, parsePages } from "../src/pixiv";
 import type { ReplyInput } from "../src/render";
 import {
-  buildContinuationComponents,
-  buildReplyComponents,
-  buildTailComponents,
-  deleteRow,
-  parseDeleteId,
-  withDeleteRow,
   commentToText,
+  continuationBody,
+  deleteRow,
   escapeLinkLabel,
   escapeMarkdown,
+  parseDeleteId,
+  replyBody,
   replyText,
   selectImages,
   showsFullContent,
+  tailBody,
   truncateChars,
 } from "../src/render";
 import { fixtures } from "./helpers";
@@ -47,7 +46,6 @@ function input(
     selection,
     attachedNames: attached,
     imagesWithheld: withheld,
-    posterId: "42",
     continued: options.continued ?? false,
   };
 }
@@ -173,11 +171,11 @@ describe("selectImages", () => {
     });
   });
 
-  test("11 枚以上の作品は最初の 10 枚を選ぶ", () => {
+  test("1 通に入らない枚数の作品でも、すべてのページを選ぶ", () => {
     const { paths } = selectImages(many, manyPages, null);
-    expect(paths).toHaveLength(10);
-    expect(paths[0]).toBe(`${MANY_DIR}/900000002_p0_master1200.jpg`);
-    expect(paths[9]).toBe(`${MANY_DIR}/900000002_p9_master1200.jpg`);
+    expect(paths).toEqual(
+      Array.from({ length: 14 }, (_, n) => `${MANY_DIR}/900000002_p${n}_master1200.jpg`),
+    );
   });
 
   test("ページ番号を指定するとその 1 枚だけを選ぶ", () => {
@@ -216,7 +214,7 @@ describe("selectImages", () => {
     const { paths, gaps } = selectImages(many, foreign, null);
     expect(gaps).toBe(true);
     expect(paths.some((path) => path.includes("900000009"))).toBe(false);
-    expect(paths).toHaveLength(9);
+    expect(paths).toHaveLength(13);
   });
 
   test("使える URL が 1 ページも無い一覧は、取れなかった一覧と同じく表紙だけを選び、ページ指定も効かせない", () => {
@@ -269,7 +267,7 @@ describe("replyText", () => {
   });
 
   test("一部だけを出した作品は、出した枚数と総数を書く", () => {
-    expect(replyText(input({ illust: many, pages: manyPages }), false)).toContain(
+    expect(replyText(input({ illust: many, pages: manyPages.slice(0, 10) }), false)).toContain(
       "\n全 14 枚 (最初の 10 枚を表示)\n\n14 枚の見本の作品として",
     );
   });
@@ -292,7 +290,7 @@ describe("replyText", () => {
   test("欠けたページを飛ばしたら「最初の」と書かない", () => {
     const holes = manyPages.map((p, i) => (i === 2 ? { ...p, urls: { regular: null } } : p));
     expect(replyText(input({ illust: many, pages: holes }), false)).toContain(
-      "\n全 14 枚 (9 枚を表示)\n\n",
+      "\n全 14 枚 (13 枚を表示)\n\n",
     );
   });
 
@@ -360,46 +358,33 @@ describe("replyText", () => {
   });
 });
 
-describe("buildReplyComponents", () => {
-  test("Container に本文と添付の Media Gallery を置き、削除のボタンを付ける", () => {
-    expect(buildReplyComponents(input({ illust: tall, pages: tallPages }), false)).toEqual([
-      {
-        type: ComponentType.Container,
-        components: [
-          { type: ComponentType.TextDisplay, content: `${HEAD_TALL}\n全 2 枚\n\n${BODY_TALL}` },
-          {
-            type: ComponentType.MediaGallery,
-            items: [
-              { media: { url: "attachment://900000003_p0_master1200.jpg" } },
-              { media: { url: "attachment://900000003_p1_master1200.jpg" } },
-            ],
-          },
-        ],
-      },
-      {
-        type: ComponentType.ActionRow,
-        components: [
-          {
-            type: ComponentType.Button,
-            style: ButtonStyle.Secondary,
-            label: "削除",
-            custom_id: "pixiv-embed:delete:42",
-          },
-        ],
-      },
-    ]);
+describe("replyBody", () => {
+  test("Container に本文と添付の Media Gallery を置く", () => {
+    expect(replyBody(input({ illust: tall, pages: tallPages }), false)).toEqual({
+      type: ComponentType.Container,
+      components: [
+        { type: ComponentType.TextDisplay, content: `${HEAD_TALL}\n全 2 枚\n\n${BODY_TALL}` },
+        {
+          type: ComponentType.MediaGallery,
+          items: [
+            { media: { url: "attachment://900000003_p0_master1200.jpg" } },
+            { media: { url: "attachment://900000003_p1_master1200.jpg" } },
+          ],
+        },
+      ],
+    });
   });
 
   test("添付が無ければ Media Gallery を置かない", () => {
-    const [container] = buildReplyComponents(
+    const body = replyBody(
       input({ illust: { ...tall, xRestrict: 1 }, pages: tallPages }, null, { withheld: "age" }),
       false,
     );
-    expect(container).toMatchObject({
+    expect(body).toMatchObject({
       type: ComponentType.Container,
       components: [{ type: ComponentType.TextDisplay }],
     });
-    expect((container as { components: unknown[] }).components).toHaveLength(1);
+    expect((body as { components: unknown[] }).components).toHaveLength(1);
   });
 });
 
@@ -432,44 +417,43 @@ describe("escapeMarkdown と escapeLinkLabel", () => {
   });
 });
 
-describe("buildContinuationComponents", () => {
-  test("作品名のリンクを書き、画像と削除のボタンを付ける", () => {
+describe("continuationBody と tailBody", () => {
+  test("続きの返信は、作品名のリンクと画像を持つ", () => {
     expect(
-      buildContinuationComponents(
-        { ...many, illustTitle: "[a](https://evil.example)" },
-        ["p10.jpg", "p11.jpg"],
-        "42",
-      ),
-    ).toEqual([
-      {
-        type: ComponentType.Container,
-        components: [
-          {
-            type: ComponentType.TextDisplay,
-            content:
-              "-# [\\[a\\]\\(https://evil.example\\)](https://www.pixiv.net/artworks/900000002) の続き",
-          },
-          {
-            type: ComponentType.MediaGallery,
-            items: [
-              { media: { url: "attachment://p10.jpg" } },
-              { media: { url: "attachment://p11.jpg" } },
-            ],
-          },
-        ],
-      },
-      {
-        type: ComponentType.ActionRow,
-        components: [
-          {
-            type: ComponentType.Button,
-            style: ButtonStyle.Secondary,
-            label: "削除",
-            custom_id: "pixiv-embed:delete:42",
-          },
-        ],
-      },
-    ]);
+      continuationBody({ ...many, illustTitle: "[a](https://evil.example)" }, [
+        "p10.jpg",
+        "p11.jpg",
+      ]),
+    ).toEqual({
+      type: ComponentType.Container,
+      components: [
+        {
+          type: ComponentType.TextDisplay,
+          content:
+            "-# [\\[a\\]\\(https://evil.example\\)](https://www.pixiv.net/artworks/900000002) の続き",
+        },
+        {
+          type: ComponentType.MediaGallery,
+          items: [
+            { media: { url: "attachment://p10.jpg" } },
+            { media: { url: "attachment://p11.jpg" } },
+          ],
+        },
+      ],
+    });
+  });
+
+  test("止めた作品の最後の短い返信は、作品名のリンクだけを持つ", () => {
+    expect(tailBody({ ...many, illustTitle: "a*b" })).toEqual({
+      type: ComponentType.Container,
+      components: [
+        {
+          type: ComponentType.TextDisplay,
+          content:
+            "-# [a\\*b](https://www.pixiv.net/artworks/900000002) のページを、すべては出せなかった",
+        },
+      ],
+    });
   });
 });
 
@@ -506,30 +490,5 @@ describe("削除のボタン", () => {
       "pixiv-embed:delete:42:1:2",
     ])
       expect(parseDeleteId(id)).toBeNull();
-  });
-
-  test("返信の最後の行 (削除のボタン) を置き換えるか外す", () => {
-    const body = { type: ComponentType.TextDisplay, content: "本文" } as const;
-    const old = deleteRow("42");
-    const next = deleteRow("42", { firstId: "1" });
-    expect(withDeleteRow([body, old], null)).toEqual([body]);
-    expect(withDeleteRow([body, old], next)).toEqual([body, next]);
-  });
-
-  test("止めた作品の最後の短い返信は、作品名のリンクと、まとめて消すボタンを持つ", () => {
-    const group = { firstId: "1300000000000000001" };
-    expect(buildTailComponents({ ...many, illustTitle: "a*b" }, "42", group)).toEqual([
-      {
-        type: ComponentType.Container,
-        components: [
-          {
-            type: ComponentType.TextDisplay,
-            content:
-              "-# [a\\*b](https://www.pixiv.net/artworks/900000002) のページを、すべては出せなかった",
-          },
-        ],
-      },
-      row("pixiv-embed:delete:42:1300000000000000001"),
-    ]);
   });
 });

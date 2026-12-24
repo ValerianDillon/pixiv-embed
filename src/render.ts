@@ -138,7 +138,6 @@ export function selectImages(
   illust: IllustBody,
   pages: PageBody[] | null,
   page: number | null,
-  limit: number = MAX_IMAGES,
 ): ImageSelection {
   const cover = { url: illust.urls.regular };
   // 保存した一覧が古く、今の作品のページ数より長いことがあるので、ページ数で切る。
@@ -154,8 +153,7 @@ export function selectImages(
   const lastPage = usable ? illust.pageCount : sources.length;
   const selectedPage = page !== null && page >= 1 && page <= lastPage ? page : null;
   // 一覧に無いページを指定されたときも、そのページを URL の無い 1 枚として数え、欠けとして扱う。
-  const selected =
-    selectedPage !== null ? [sources[selectedPage - 1] ?? { url: null }] : sources.slice(0, limit);
+  const selected = selectedPage !== null ? [sources[selectedPage - 1] ?? { url: null }] : sources;
   const paths: string[] = [];
   for (const src of selected) {
     const path = toPximgPath(src.url, illust.illustId);
@@ -179,8 +177,6 @@ export interface ReplyInput {
   attachedNames: string[];
   // 画像を出さなかった理由。null なら、selection の画像を出そうとした。
   imagesWithheld: "age" | "permission" | null;
-  // 返信を出させた人の利用者 ID。削除のボタンに入れる。
-  posterId: string;
   // 1 通に入らない分を続きの返信で出すか。取れなかった続きは送らないので、通数は書かない。
   continued: boolean;
 }
@@ -217,8 +213,11 @@ function notesLine(input: ReplyInput): string {
 // 並び (サイト名、作者名、作品名) と文字の大きさは、Discord が pixiv の URL に付ける埋め込みに合わせる。
 // 作者名をリンクにしないのは、markdown のリンクは青で表示され、埋め込みの通常の文字色の太字の作者名に合わせられないため。
 function heading(illust: IllustBody): string {
-  const url = `${PIXIV_ORIGIN}/artworks/${illust.illustId}`;
-  return `-# pixiv\n**${escapeSymbols(illust.userName)}**\n### [${escapeLinkLabel(illust.illustTitle)}](${url})`;
+  return `-# pixiv\n**${escapeSymbols(illust.userName)}**\n### ${titleLink(illust)}`;
+}
+
+function titleLink(illust: IllustBody): string {
+  return `[${escapeLinkLabel(illust.illustTitle)}](${PIXIV_ORIGIN}/artworks/${illust.illustId})`;
 }
 
 function bodyText(illust: IllustBody): string {
@@ -243,23 +242,35 @@ export function replyText(input: ReplyInput, ageRestrictedChannel: boolean): str
   return head;
 }
 
-export function buildReplyComponents(
+// 返信の本体。文字の下に、添付した画像を Media Gallery で並べる。
+function container(content: string, attachedNames: string[]): APIMessageTopLevelComponent {
+  const text = { type: ComponentType.TextDisplay, content } as const;
+  if (attachedNames.length === 0) return { type: ComponentType.Container, components: [text] };
+  const items = attachedNames.map((name) => ({ media: { url: `attachment://${name}` } }));
+  return {
+    type: ComponentType.Container,
+    components: [text, { type: ComponentType.MediaGallery, items }],
+  };
+}
+
+export function replyBody(
   input: ReplyInput,
   ageRestrictedChannel: boolean,
-): APIMessageTopLevelComponent[] {
-  const container: APIMessageTopLevelComponent = {
-    type: ComponentType.Container,
-    components: [
-      { type: ComponentType.TextDisplay, content: replyText(input, ageRestrictedChannel) },
-    ],
-  };
-  if (input.attachedNames.length > 0) {
-    container.components.push({
-      type: ComponentType.MediaGallery,
-      items: input.attachedNames.map((name) => ({ media: { url: `attachment://${name}` } })),
-    });
-  }
-  return [container, deleteRow(input.posterId)];
+): APIMessageTopLevelComponent {
+  return container(replyText(input, ageRestrictedChannel), input.attachedNames);
+}
+
+// 1 通に入らない分を載せる続きの返信。作品名だけを書き、作品の本文は 1 通目に任せる。
+export function continuationBody(
+  illust: IllustBody,
+  attachedNames: string[],
+): APIMessageTopLevelComponent {
+  return container(`-# ${titleLink(illust)} の続き`, attachedNames);
+}
+
+// 続きを送り終える前に止めた作品の、最後に送る短い返信。削除のボタンを、送った返信の最後に置くために送る。
+export function tailBody(illust: IllustBody): APIMessageTopLevelComponent {
+  return container(`-# ${titleLink(illust)} のページを、すべては出せなかった`, []);
 }
 
 export function deleteRow(
@@ -278,60 +289,4 @@ export function deleteRow(
       },
     ],
   };
-}
-
-// 返信の最後のコンポーネント (削除のボタンの行) を row に置き換える。null なら外す。
-// 複数の返信に分けた作品では、ボタンを最後の返信にだけ付けるため。
-export function withDeleteRow(
-  components: APIMessageTopLevelComponent[],
-  row: APIMessageTopLevelComponent | null,
-): APIMessageTopLevelComponent[] {
-  const body = components.slice(0, -1);
-  return row === null ? body : [...body, row];
-}
-
-// 続きを送り終える前に止めた作品の、最後に送る短い返信。削除のボタンを、送った返信の最後に置くために送る。
-export function buildTailComponents(
-  illust: IllustBody,
-  posterId: string,
-  group: ReplyGroup,
-): APIMessageTopLevelComponent[] {
-  const url = `${PIXIV_ORIGIN}/artworks/${illust.illustId}`;
-  return [
-    {
-      type: ComponentType.Container,
-      components: [
-        {
-          type: ComponentType.TextDisplay,
-          content: `-# [${escapeLinkLabel(illust.illustTitle)}](${url}) のページを、すべては出せなかった`,
-        },
-      ],
-    },
-    deleteRow(posterId, group),
-  ];
-}
-
-// 1 通に入らない分を載せる続きの返信。作品名だけを書き、作品の本文は 1 通目に任せる。
-export function buildContinuationComponents(
-  illust: IllustBody,
-  attachedNames: string[],
-  posterId: string,
-): APIMessageTopLevelComponent[] {
-  const url = `${PIXIV_ORIGIN}/artworks/${illust.illustId}`;
-  return [
-    {
-      type: ComponentType.Container,
-      components: [
-        {
-          type: ComponentType.TextDisplay,
-          content: `-# [${escapeLinkLabel(illust.illustTitle)}](${url}) の続き`,
-        },
-        {
-          type: ComponentType.MediaGallery,
-          items: attachedNames.map((name) => ({ media: { url: `attachment://${name}` } })),
-        },
-      ],
-    },
-    deleteRow(posterId),
-  ];
 }

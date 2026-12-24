@@ -31,6 +31,7 @@ import {
   rejectLongRateLimit,
   replyOptions,
 } from "../src/bot";
+import { deleteRow } from "../src/render";
 
 // Discord の API の応答を path ごとに返し、求められた path を記録する偽物。
 function restOf(responses: Record<string, unknown>) {
@@ -154,13 +155,16 @@ function messageOf(client: Client): Message {
   });
 }
 
+const EMPTY = replyOptions(
+  { body: { type: ComponentType.TextDisplay, content: "作品" }, files: [] },
+  null,
+);
+
 describe("postReply", () => {
   test("元のメッセージへの返信として、メンションの通知を止め、nonce を付けて送る", async () => {
     const { client, bodies } = clientOf(200);
     // 作った返信の ID を返す。まとめて消すボタンが 1 通目の返信を指すのに使う。
-    expect(await postReply(messageOf(client), replyOptions({ components: [], files: [] }))).toBe(
-      "99",
-    );
+    expect(await postReply(messageOf(client), EMPTY)).toBe("99");
     expect(bodies).toHaveLength(1);
     expect(bodies[0]).toMatchObject({
       allowed_mentions: { parse: [], replied_user: false },
@@ -173,27 +177,19 @@ describe("postReply", () => {
 
   test("コンポーネントと画像を multipart で送り、画像は Media Gallery から指せる名前で添付する", async () => {
     const { client, bodies } = clientOf(200);
-    const components: APIMessageTopLevelComponent[] = [
-      { type: ComponentType.TextDisplay, content: "作品" },
-      { type: ComponentType.MediaGallery, items: [{ media: { url: "attachment://1_p0.jpg" } }] },
-    ];
-    await postReply(
-      messageOf(client),
-      replyOptions({
-        components,
-        files: [{ name: "1_p0.jpg", data: new Uint8Array([1, 2, 3]) }],
-      }),
-    );
+    // Components V2 では、コンポーネントから指されない添付は表示されない。
+    const gallery: APIMessageTopLevelComponent = {
+      type: ComponentType.MediaGallery,
+      items: [{ media: { url: "attachment://1_p0.jpg" } }],
+    };
+    const files = [{ name: "1_p0.jpg", data: new Uint8Array([1, 2, 3]) }];
+    await postReply(messageOf(client), replyOptions({ body: gallery, files }, deleteRow("42")));
     const form = bodies[0];
     if (!(form instanceof FormData)) throw new Error("multipart で送っていない");
     const json = form.get("payload_json");
     if (typeof json !== "string") throw new Error("本文を送っていない");
     expect(JSON.parse(json)).toMatchObject({
-      components: [
-        { type: ComponentType.TextDisplay, content: "作品" },
-        // Components V2 では、コンポーネントから指されない添付は表示されない。
-        { type: ComponentType.MediaGallery, items: [{ media: { url: "attachment://1_p0.jpg" } }] },
-      ],
+      components: [gallery, deleteRow("42")],
       attachments: [{ id: "0" }],
     });
     const file = form.get("files[0]");
@@ -208,10 +204,7 @@ describe("postReply", () => {
     onUnauthorized(client, () => {
       unauthorized += 1;
     });
-    const error = await postReply(
-      messageOf(client),
-      replyOptions({ components: [], files: [] }),
-    ).catch((caught: unknown) => caught);
+    const error = await postReply(messageOf(client), EMPTY).catch((caught: unknown) => caught);
     expect(error).toMatchObject({ status: 401 });
     expect(unauthorized).toBe(1);
     // トークンを付けない要求の 401 では、discord.js はトークンを消さないので知らせない。
@@ -222,11 +215,7 @@ describe("postReply", () => {
   test("短い送信の制限による待ちと送り直しが続いても、締め切りで見切り、その後は送り直さない", async () => {
     const { client, bodies } = clientOf(429, { "Retry-After": "0.01" });
     const started = performance.now();
-    const error = await postReply(
-      messageOf(client),
-      replyOptions({ components: [], files: [] }),
-      200,
-    ).catch((caught: unknown) => caught);
+    const error = await postReply(messageOf(client), EMPTY, 200).catch((caught: unknown) => caught);
     // 締め切りの後、待ちの 1 回分で終わる。
     expect(performance.now() - started).toBeLessThan(1000);
     expect(error).toMatchObject({ name: "AbortError" });
@@ -241,10 +230,7 @@ describe("postReply", () => {
   test("5 秒を超えて待たせる送信の制限は、待たずに失敗させる", async () => {
     const { client, bodies } = clientOf(429, { "Retry-After": "65" });
     const started = performance.now();
-    const error = await postReply(
-      messageOf(client),
-      replyOptions({ components: [], files: [] }),
-    ).catch((caught: unknown) => caught);
+    const error = await postReply(messageOf(client), EMPTY).catch((caught: unknown) => caught);
     expect(performance.now() - started).toBeLessThan(500);
     expect(error).toMatchObject({ name: expect.stringContaining("RateLimitError") });
     expect(bodies).toHaveLength(1);

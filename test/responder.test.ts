@@ -23,8 +23,8 @@ function imagesOf(size = 3, fail: string[] = []) {
   return { fetcher, requests };
 }
 
-const plain: ChannelContext = { ageRestricted: async () => false, canAttach: true, posterId: "42" };
-const adult: ChannelContext = { ageRestricted: async () => true, canAttach: true, posterId: "42" };
+const plain: ChannelContext = { ageRestricted: async () => false, canAttach: true };
+const adult: ChannelContext = { ageRestricted: async () => true, canAttach: true };
 const names = (files: FetchedImage[] | undefined) => files?.map((f) => f.name);
 
 // 次の続きを求める。続きが無ければ undefined、送らない続きなら null。
@@ -68,10 +68,10 @@ describe("buildReply", () => {
     );
     expect(requests).toEqual([]);
     expect(reply?.files).toEqual([]);
-    expect(JSON.stringify(reply?.components)).toContain(
+    expect(JSON.stringify(reply?.body)).toContain(
       "画像、説明文、タグは年齢制限のあるチャンネルでのみ表示する",
     );
-    expect(JSON.stringify(reply?.components)).not.toContain("試験のために合成した");
+    expect(JSON.stringify(reply?.body)).not.toContain("試験のために合成した");
   });
 
   test.each([1, 2])(
@@ -136,7 +136,7 @@ describe("buildReply", () => {
     // 画像の保存の鍵に入る作品情報として、返信に使う作品情報を渡す。
     expect(used.map((a) => a.illust.xRestrict)).toEqual([1, 1]);
     expect(reply?.files).toEqual([]);
-    const json = JSON.stringify(reply?.components);
+    const json = JSON.stringify(reply?.body);
     expect(json).toContain("画像、説明文、タグは年齢制限のあるチャンネルでのみ表示する");
     expect(json).not.toContain("試験のために合成した");
     expect(json).not.toContain("attachment://");
@@ -172,7 +172,7 @@ describe("buildReply", () => {
     expect(names(reply?.files)).toEqual([0, 1, 2].map((n) => `900000002_p${n}_master1200.jpg`));
     expect(seven.requests.map((r) => r.maxBytes)).toEqual([8 * MiB, 8 * MiB, 8 * MiB, 8 * MiB]);
     expect(reply?.complete).toBe(true);
-    expect(JSON.stringify(reply?.components)).toContain("全 14 枚 (続きは別の返信で表示)");
+    expect(JSON.stringify(reply?.body)).toContain("全 14 枚 (続きは別の返信で表示)");
     const parts = await drain(reply);
     expect(parts.map((part) => names(part?.payload.files))).toEqual(
       [
@@ -196,7 +196,7 @@ describe("buildReply", () => {
       fetcher,
     );
     expect(reply?.files).toHaveLength(10);
-    expect(JSON.stringify(reply?.components)).toContain("全 14 枚 (続きは別の返信で表示)");
+    expect(JSON.stringify(reply?.body)).toContain("全 14 枚 (続きは別の返信で表示)");
     expect(reply?.hasMoreContinuations()).toBe(true);
     // 続きを求めずに待っても、続きの画像を取りに行かない。
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -206,7 +206,7 @@ describe("buildReply", () => {
     expect(names(next?.payload.files)).toEqual(
       [10, 11, 12, 13].map((n) => `900000002_p${n}_master1200.jpg`),
     );
-    expect(JSON.stringify(next?.payload.components)).toContain("の続き");
+    expect(JSON.stringify(next?.payload.body)).toContain("の続き");
   });
 
   test("年齢制限のある作品の続きは、送る前にチャンネルの年齢制限が外されていれば出さず、以後も出さない", async () => {
