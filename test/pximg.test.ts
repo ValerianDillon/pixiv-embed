@@ -232,7 +232,7 @@ describe("fetchImage", () => {
     let size = 8 * 1024 * 1024;
     stub.routes[`https://i.pximg.net/${IMG_PATH}`] = () =>
       new Response("x", { headers: { ...JPEG_TYPE, "Content-Length": String(size) } });
-    expect(await fetchImage(IMG_PATH)).not.toBeNull();
+    expect((await fetchImage(IMG_PATH))?.data).toHaveLength(1);
     size += 1;
     const lines = await warningsOf(async () => {
       expect(await fetchImage(IMG_PATH)).toBeNull();

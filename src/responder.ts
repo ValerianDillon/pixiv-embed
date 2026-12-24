@@ -10,7 +10,8 @@ import type { ArtworkRef } from "./urls";
 
 // 1 通の返信に載せる画像の上限。Discord の 1 通の添付と、1 つの Media Gallery の画像の上限 (どちらも 10) に合わせる。
 const MAX_IMAGES = 10;
-// 1 通に添付する画像の合計の上限。Discord の上限は、メッセージを送る要求の全体で 25 MiB (文書の Create Message) である。
+// 1 通に添付する画像の合計の上限。Discord の上限は、本文を含む、メッセージを送る要求の全体で 25 MiB (文書の Create Message) なので、
+// それより小さく置く。
 export const MAX_TOTAL_IMAGE_BYTES = 24 * 1024 * 1024;
 
 export interface ChannelContext {
@@ -145,7 +146,7 @@ interface PackedBatch {
 }
 
 // paths の画像を順に、1 通に 10 枚までと 1 通の合計の上限までを詰める。合計の上限に入らなかった画像は、
-// 捨てずに次の返信の最初に回す。1 枚の上限を超える画像と取れなかった画像は省き、missing に数える。
+// 捨てずに次の返信の最初に回す。取れなかった画像 (1 枚の上限を超えたものを含む) は省き、missing に数える。
 // 順に取る。並べて取ると、1 通に入らない画像まで先に取ってメモリに抱えるため。
 function imagePacker(
   paths: string[],
