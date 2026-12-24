@@ -8,7 +8,7 @@ import type { ReplyInput } from "./render";
 import { continuationBody, replyBody, selectImages, showsFullContent, tailBody } from "./render";
 import type { ArtworkRef } from "./urls";
 
-// 1 通の返信に載せる画像の上限。Discord の 1 通の添付と、1 つの Media Gallery の画像の上限 (どちらも 10) に合わせる。
+// 1 通の返信に載せる画像の上限。Discord の文書にある、1 通の添付と、1 つの Media Gallery の画像の上限 (どちらも 10) に合わせる。
 const MAX_IMAGES = 10;
 // 1 通に添付する画像の合計の上限。Discord の上限は、本文を含む、メッセージを送る要求の全体で 25 MiB (文書の Create Message) なので、
 // それより小さく置く。
