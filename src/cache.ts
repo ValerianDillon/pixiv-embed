@@ -1,6 +1,10 @@
 // プロセスの中だけに置く、期限付きの保存。期限を過ぎたものは次の set か sweep で、残りは再起動で消える。
 // 作品情報とページの一覧と、利用者ごとの回数に使い、外へは持ち出さない (docs/privacy.md)。
 
+// 保存の期限と、回数の制限で数える時間は、単調に進む時計で測る。Date.now は時計を合わせ直すと戻ることがあり、戻った分だけ、
+// 期限を過ぎたものを使い続け、回数の制限も解けるのが遅れるため。
+export const monotonicNow = (): number => performance.now();
+
 export class TtlCache<T> {
   private readonly entries = new Map<string, { value: T; expiresAt: number }>();
 
@@ -8,7 +12,7 @@ export class TtlCache<T> {
   constructor(
     private readonly ttlMs: number,
     private readonly maxEntries: number,
-    private readonly now: () => number = Date.now,
+    private readonly now: () => number = monotonicNow,
   ) {}
 
   get(key: string): T | undefined {

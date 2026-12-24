@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 
 import type { Fetchers } from "../src/artwork";
 import { createArtworkLoader } from "../src/artwork";
@@ -41,6 +41,25 @@ describe("作品情報の保存", () => {
     now = 10 * 60 * 1000;
     await loader.load("900000003");
     expect(count).toEqual({ illust: 2, pages: 2 });
+  });
+
+  test("計算機の時計が戻っても、10 分を過ぎた作品情報は使わない", async () => {
+    const minute = 60 * 1000;
+    const wall = spyOn(Date, "now").mockReturnValue(100 * minute);
+    const monotonic = spyOn(performance, "now").mockReturnValue(0);
+    try {
+      const { fetchers, count } = fakeFetchers(() => ({ ok: true, body: tall }));
+      const loader = createArtworkLoader([], fetchers);
+      await loader.load("900000003");
+      // 10 分が過ぎるあいだに、時計を 1 時間戻す。
+      wall.mockReturnValue(50 * minute);
+      monotonic.mockReturnValue(10 * minute);
+      await loader.load("900000003");
+      expect(count.illust).toBe(2);
+    } finally {
+      wall.mockRestore();
+      monotonic.mockRestore();
+    }
   });
 
   test("同じ作品を並行して求められたら取得を共有し、先に始めた取得が新しい年齢区分を上書きしない", async () => {
