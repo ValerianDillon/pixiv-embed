@@ -1,9 +1,9 @@
 [tools]
 bun = "1.4.5"
 
-# 並行に走る検査の出力を、行ごとに混ぜず、なるべく検査ごとにまとめて出す (標準出力と標準エラー出力は別々に流れる)。
+# 並行に走る検査の出力を、そのまま流す。行の頭に検査の名前を付ける形式にすると、GitHub Actions が lint の警告を注釈として読まなくなる。
 [settings]
-task.output = "keep-order"
+task.output = "interleave"
 
 # TypeScript の側のコマンドは package.json の scripts が持ち、ここではそれを呼ぶだけにする。
 [tasks.check]
