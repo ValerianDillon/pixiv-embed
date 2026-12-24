@@ -462,6 +462,7 @@ describe("続きの返信", () => {
       [10, null],
       [0, grouped],
     ]);
+    expect(textOf(discord.replies()[1])).toContain("すべては出せなかった");
   });
 
   test("続きの画像を取るあいだに添付の権限が外されたら、その続きを送らない", async () => {
@@ -627,6 +628,43 @@ describe("メニューのコマンドの返信", () => {
         data: { flags: MessageFlags.Ephemeral },
       },
     ]);
+  });
+
+  test.each([
+    [
+      "作品の URL が無い",
+      "こんにちは",
+      SEND,
+      {},
+      "このメッセージには、応えられる pixiv の作品の URL が無い。",
+    ],
+    ["bot が送れないチャンネル", ONE, ATTACH, {}, "bot がこのチャンネルに返信を送れない。"],
+    [
+      "システムのメッセージ",
+      ONE,
+      SEND,
+      { type: MessageType.ChannelPinnedMessage },
+      "このメッセージには返信できない。",
+    ],
+  ])(
+    "返信できなければ、使った人にだけ理由を伝える: %s",
+    async (_name, content, permissions, extra, notice) => {
+      const discord = new FakeDiscord({ artworks });
+      discord.command(content, permissions, extra);
+      await discord.settle();
+      expect(discord.replies()).toEqual([]);
+      expect(discord.notices()).toEqual([notice]);
+      expect(discord.sent.at(-1)?.body.allowed_mentions).toMatchObject({ parse: [] });
+    },
+  );
+
+  test("bot の知らないチャンネルでは、返信を試みずに、送れないと伝える", async () => {
+    const discord = new FakeDiscord({ artworks });
+    discord.client.channels.cache.delete(CHANNEL);
+    discord.command("こんにちは");
+    await discord.settle();
+    expect(discord.replies()).toEqual([]);
+    expect(discord.notices()).toEqual(["bot がこのチャンネルに返信を送れない。"]);
   });
 
   test("bot と webhook のメッセージにも応え、その埋め込みは消さない", async () => {

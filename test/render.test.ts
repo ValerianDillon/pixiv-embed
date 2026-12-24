@@ -296,9 +296,11 @@ describe("replyText", () => {
   });
 
   test("欠けたページを飛ばしたら「最初の」と書かない", () => {
-    const holes = manyPages.map((p, i) => (i === 2 ? { ...p, urls: { regular: null } } : p));
+    const holes = manyPages
+      .slice(0, 10)
+      .map((p, i) => (i === 2 ? { ...p, urls: { regular: null } } : p));
     expect(replyText(input({ illust: many, pages: holes }), false)).toContain(
-      "\n全 14 枚 (13 枚を表示)\n\n",
+      "\n全 14 枚 (9 枚を表示)\n\n",
     );
   });
 

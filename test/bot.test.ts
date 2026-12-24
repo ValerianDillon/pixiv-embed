@@ -16,8 +16,6 @@ import {
   InteractionContextType,
   Message,
   MessageFlags,
-  PermissionFlagsBits,
-  PermissionsBitField,
 } from "discord.js";
 
 import {
@@ -155,7 +153,7 @@ function messageOf(client: Client): Message {
   });
 }
 
-const EMPTY = replyOptions(
+const TEXT_ONLY = replyOptions(
   { body: { type: ComponentType.TextDisplay, content: "作品" }, files: [] },
   null,
 );
@@ -164,7 +162,7 @@ describe("postReply", () => {
   test("元のメッセージへの返信として、メンションの通知を止め、nonce を付けて送る", async () => {
     const { client, bodies } = clientOf(200);
     // 作った返信の ID を返す。まとめて消すボタンが 1 通目の返信を指すのに使う。
-    expect(await postReply(messageOf(client), EMPTY)).toBe("99");
+    expect(await postReply(messageOf(client), TEXT_ONLY)).toBe("99");
     expect(bodies).toHaveLength(1);
     expect(bodies[0]).toMatchObject({
       allowed_mentions: { parse: [], replied_user: false },
@@ -204,7 +202,7 @@ describe("postReply", () => {
     onUnauthorized(client, () => {
       unauthorized += 1;
     });
-    const error = await postReply(messageOf(client), EMPTY).catch((caught: unknown) => caught);
+    const error = await postReply(messageOf(client), TEXT_ONLY).catch((caught: unknown) => caught);
     expect(error).toMatchObject({ status: 401 });
     expect(unauthorized).toBe(1);
     // トークンを付けない要求の 401 では、discord.js はトークンを消さないので知らせない。
@@ -215,7 +213,9 @@ describe("postReply", () => {
   test("短い送信の制限による待ちと送り直しが続いても、締め切りで見切り、その後は送り直さない", async () => {
     const { client, bodies } = clientOf(429, { "Retry-After": "0.1" });
     const started = performance.now();
-    const error = await postReply(messageOf(client), EMPTY, 350).catch((caught: unknown) => caught);
+    const error = await postReply(messageOf(client), TEXT_ONLY, 350).catch(
+      (caught: unknown) => caught,
+    );
     // 締め切りの後、待ちの 1 回分で終わる。
     expect(performance.now() - started).toBeLessThan(1000);
     expect(error).toMatchObject({ name: "AbortError" });
@@ -229,7 +229,7 @@ describe("postReply", () => {
   test("5 秒を超えて待たせる送信の制限は、待たずに失敗させる", async () => {
     const { client, bodies } = clientOf(429, { "Retry-After": "65" });
     const started = performance.now();
-    const error = await postReply(messageOf(client), EMPTY).catch((caught: unknown) => caught);
+    const error = await postReply(messageOf(client), TEXT_ONLY).catch((caught: unknown) => caught);
     expect(performance.now() - started).toBeLessThan(500);
     expect(error).toMatchObject({ name: expect.stringContaining("RateLimitError") });
     expect(bodies).toHaveLength(1);
@@ -265,38 +265,6 @@ describe("createClient", () => {
   });
 });
 
-// メッセージのメニューのコマンドの偽物。応答を記録する。
-function commandOf(content: string, channel: unknown, extra: bigint[] = [], system = false) {
-  const replies: unknown[] = [];
-  const interaction = {
-    commandName: EMBED_COMMAND.name,
-    isMessageContextMenuCommand: () => true,
-    isButton: () => false,
-    deferReply: async (options: unknown) => {
-      replies.push({ defer: options });
-    },
-    editReply: async (options: unknown) => {
-      replies.push({ edit: options });
-    },
-    targetMessage: { content, inGuild: () => true, system },
-    channel,
-    appPermissions: new PermissionsBitField([
-      PermissionFlagsBits.ViewChannel,
-      PermissionFlagsBits.ReadMessageHistory,
-      ...extra,
-    ]),
-    user: { id: "1" },
-  };
-  return { interaction, replies };
-}
-
-async function run(interaction: unknown): Promise<void> {
-  const client = createClient({ loader: { load: async () => null } });
-  client.emit(Events.InteractionCreate, interaction as never);
-  // 応答の 2 回の await を待つ。
-  for (let i = 0; i < 5; i += 1) await Promise.resolve();
-}
-
 describe("メニューのコマンド", () => {
   test("サーバの中だけで使える、メッセージのメニューのコマンドとして定める", () => {
     expect(EMBED_COMMAND).toEqual({
@@ -323,66 +291,6 @@ describe("メニューのコマンド", () => {
     } as never);
     await Promise.resolve();
     expect(registered).toEqual([[EMBED_COMMAND]]);
-  });
-
-  const textChannel = { isTextBased: () => true, isDMBased: () => false, isThread: () => false };
-
-  test("作品の URL が無いメッセージには、使った人にだけそう伝える", async () => {
-    const { interaction, replies } = commandOf("こんにちは", textChannel, [
-      PermissionFlagsBits.SendMessages,
-    ]);
-    await run(interaction);
-    expect(replies).toEqual([
-      { defer: { flags: MessageFlags.Ephemeral } },
-      {
-        edit: {
-          content: "このメッセージには、応えられる pixiv の作品の URL が無い。",
-          allowedMentions: { parse: [], repliedUser: false },
-        },
-      },
-    ]);
-  });
-
-  test("cache に無いチャンネルでは、URL の有無を見ずに送れないと伝える", async () => {
-    const { interaction, replies } = commandOf("こんにちは", null);
-    await run(interaction);
-    expect(replies.at(-1)).toEqual({
-      edit: {
-        content: "bot がこのチャンネルに返信を送れない。",
-        allowedMentions: { parse: [], repliedUser: false },
-      },
-    });
-  });
-
-  test("システムのメッセージには、返信を試みずに返信できないと伝える", async () => {
-    const { interaction, replies } = commandOf(
-      "https://www.pixiv.net/artworks/900000001",
-      textChannel,
-      [PermissionFlagsBits.SendMessages],
-      true,
-    );
-    await run(interaction);
-    expect(replies.at(-1)).toEqual({
-      edit: {
-        content: "このメッセージには返信できない。",
-        allowedMentions: { parse: [], repliedUser: false },
-      },
-    });
-  });
-
-  test("bot が送れないチャンネルでは、返信を試みずに使った人にだけそう伝える", async () => {
-    // 偽物の権限には送信の権限が無い。
-    const { interaction, replies } = commandOf(
-      "https://www.pixiv.net/artworks/900000001",
-      textChannel,
-    );
-    await run(interaction);
-    expect(replies.at(-1)).toEqual({
-      edit: {
-        content: "bot がこのチャンネルに返信を送れない。",
-        allowedMentions: { parse: [], repliedUser: false },
-      },
-    });
   });
 });
 
