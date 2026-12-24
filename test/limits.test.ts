@@ -103,6 +103,8 @@ describe("UserRateLimit", () => {
     expect(limit.take("a")).toBe(true);
     expect(limit.take("a")).toBe(false);
     expect(limit.take("b")).toBe(true);
+    // ほかの人を数えても、前の人の回数を忘れない。
+    expect(limit.take("a")).toBe(false);
     now = 1000;
     expect(limit.take("a")).toBe(true);
   });

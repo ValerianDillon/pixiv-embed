@@ -42,7 +42,10 @@ describe("isAllowedPximgPath", () => {
 describe("toPximgPath", () => {
   test("i.pximg.net の許す URL を path に変え、ほかの host と null は null にする", () => {
     expect(toPximgPath(`https://i.pximg.net/${IMG_PATH}`, "900000003")).toBe(IMG_PATH);
-    expect(toPximgPath(`https://evil.example/${IMG_PATH}`, "900000003")).toBeNull();
+    // 1 つ目は i.pximg.net と同じ長さの host、2 つ目は / の代わりに 1 文字だけ違うものである。host を見ずに先頭を
+    // 切り落とすと、どちらも許す path になる。
+    for (const origin of ["https://a.pximg.net/", "https://i.pximg.netx"])
+      expect(toPximgPath(`${origin}${IMG_PATH}`, "900000003")).toBeNull();
     expect(toPximgPath(`https://i.pximg.net.evil.example/${IMG_PATH}`, "900000003")).toBeNull();
     expect(toPximgPath(null, "900000003")).toBeNull();
   });
@@ -62,6 +65,11 @@ describe("toPximgPath", () => {
     expect(toPximgPath(`https://i.pximg.net/${hashed}`, "90000000")).toBeNull();
   });
 });
+
+// 応答の頭の大きさで、読む前に超えると分かるものと、読みながら超えるもの。
+const oversizeHeader = () =>
+  new Response("x", { headers: { ...JPEG_TYPE, "Content-Length": "5000" } });
+const oversizeBody = () => new Response(new Uint8Array(5000), { headers: JPEG_TYPE });
 
 describe("fetchImage", () => {
   test("i.pximg.net から Referer を付け、リダイレクトに従わずに取る", async () => {
@@ -87,15 +95,9 @@ describe("fetchImage", () => {
     ],
     ["本文が空", () => new Response("", { headers: JPEG_TYPE })],
     ["本文を読めない", () => new Response(cutBody(), { headers: JPEG_TYPE })],
-    [
-      "上限の 1024 バイトを超える",
-      () => new Response("x", { headers: { ...JPEG_TYPE, "Content-Length": "5000" } }),
-    ],
-    [
-      "上限の 1024 バイトを超える",
-      () => new Response(new Uint8Array(5000), { headers: JPEG_TYPE }),
-    ],
-  ])("ログの path では、画像のファイル名のハッシュを伏せる: %s", async (reason, route) => {
+    ["上限の 1024 バイトを超える", oversizeHeader],
+    ["上限の 1024 バイトを超える", oversizeBody],
+  ])("ログの path では、画像のファイル名のハッシュを伏せる (%#): %s", async (reason, route) => {
     const hashed =
       "img-master/img/2026/12/08/02/13/07/900000003-0123456789abcdef0123456789abcdef_p0_master1200.jpg";
     stub.routes[`https://i.pximg.net/${hashed}`] = route;
@@ -106,6 +108,7 @@ describe("fetchImage", () => {
     expect(result).toBeNull();
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain("/900000003-<伏せた>_p0_master1200.jpg ");
+    expect(lines[0]).not.toContain("0123456789abcdef");
     expect(lines[0]).toEndWith(`: ${reason}`);
   });
 
@@ -121,8 +124,9 @@ describe("fetchImage", () => {
     ["image.failed.type", () => new Response("x", { headers: { "Content-Type": "text/html" } })],
     ["image.failed.read", () => new Response(cutBody(), { headers: JPEG_TYPE })],
     ["image.failed.empty", () => new Response("", { headers: JPEG_TYPE })],
-    ["image.tooLarge", () => new Response(new Uint8Array(2000), { headers: JPEG_TYPE })],
-  ])("結果を /status の数に 1 つだけ入れる: %s", async (name, route) => {
+    ["image.tooLarge", oversizeHeader],
+    ["image.tooLarge", oversizeBody],
+  ])("結果を /status の数に 1 つだけ入れる (%#): %s", async (name, route) => {
     stub.routes[`https://i.pximg.net/${IMG_PATH}`] = route;
     expect(await countsOf(() => fetchImage(IMG_PATH, 1024))).toEqual({ [name]: 1 });
   });
@@ -214,17 +218,6 @@ describe("fetchImage", () => {
     // 塊が読んだ順に並ぶ。
     expect([0, 599, 600, 1799, 2400, 2999].map((i) => whole?.data[i])).toEqual([1, 1, 2, 3, 5, 5]);
     expect(cancelled).toBe(false);
-  });
-
-  test("本文が空の応答は省く", async () => {
-    stub.routes[`https://i.pximg.net/${IMG_PATH}`] = () =>
-      new Response("", { headers: { "Content-Type": "image/png" } });
-    let result: unknown;
-    const lines = await warningsOf(async () => {
-      result = await fetchImage(IMG_PATH, 1024);
-    });
-    expect(result).toBeNull();
-    expect(lines).toEqual([`pixiv の画像 ${IMG_PATH} を取れない: 本文が空`]);
   });
 
   test("Content-Length が上限を超えていれば読まずに捨てる", async () => {

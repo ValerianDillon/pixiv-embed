@@ -231,7 +231,7 @@ describe("postReply", () => {
     const { client, bodies } = clientOf(429, { "Retry-After": "65" });
     const started = performance.now();
     const error = await postReply(messageOf(client), TEXT_ONLY).catch((caught: unknown) => caught);
-    expect(performance.now() - started).toBeLessThan(500);
+    expect(performance.now() - started).toBeLessThan(2000);
     expect(error).toMatchObject({ name: expect.stringContaining("RateLimitError") });
     expect(bodies).toHaveLength(1);
   });

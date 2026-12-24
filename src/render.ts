@@ -9,7 +9,6 @@ import type { IllustBody, PageBody } from "./pixiv";
 import { PIXIV_ORIGIN } from "./pixiv";
 import { toPximgPath } from "./pximg";
 
-export const MAX_IMAGES = 10;
 export const TEXT_MAX_CHARS = 4000;
 // 削除のボタンの custom_id。後ろに返信を出させた人 (URL を貼った人か、メニューのコマンドを使った人) の利用者 ID を付け、
 // 押した人がその人かを確認する。複数の返信に分けた作品では、最後の返信のボタンにだけ 1 通目の返信の ID も付け、

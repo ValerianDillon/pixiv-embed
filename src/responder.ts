@@ -6,16 +6,11 @@ import type { Artwork, ArtworkLoader } from "./artwork";
 import type { FetchedImage } from "./pximg";
 import { fetchImage } from "./pximg";
 import type { ReplyInput } from "./render";
-import {
-  continuationBody,
-  MAX_IMAGES,
-  replyBody,
-  selectImages,
-  showsFullContent,
-  tailBody,
-} from "./render";
+import { continuationBody, replyBody, selectImages, showsFullContent, tailBody } from "./render";
 import type { ArtworkRef } from "./urls";
 
+// 1 通の返信に載せる画像の上限。Discord の 1 通の添付と、1 つの Media Gallery の画像の上限 (どちらも 10) に合わせる。
+const MAX_IMAGES = 10;
 // 添付の上限は 1 ファイル 20 MiB (Discord の文書の Uploading Files)、メッセージを送る要求の全体で 25 MiB (Create Message) である。
 // master1200 は 1 枚あたり数百 KB なので、上限より小さく置いて、超える画像は省く。
 export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
