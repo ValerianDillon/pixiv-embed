@@ -1,13 +1,26 @@
 [tools]
 bun = "1.4.5"
 
+# 並行に走る検査の出力を、そのまま流す。行の頭に検査の名前を付ける形式にすると、GitHub Actions が lint の警告を注釈として読まなくなる。
+[settings]
+task.output = "interleave"
+
 # TypeScript の側のコマンドは package.json の scripts が持ち、ここではそれを呼ぶだけにする。
 [tasks.check]
-description = "CI の check の job と同じ検査"
-run = [
-  "bun run format:check",
-  "bun run typecheck",
-  "bun run lint",
-  "bun run lint:md",
-  "bun run test",
-]
+description = "CI の check の job と同じ検査を、並行に走らせる"
+depends = ["check:*"]
+
+[tasks."check:format"]
+run = "bun run format:check"
+
+[tasks."check:typecheck"]
+run = "bun run typecheck"
+
+[tasks."check:lint"]
+run = "bun run lint"
+
+[tasks."check:lint-md"]
+run = "bun run lint:md"
+
+[tasks."check:test"]
+run = "bun run test"

@@ -13,13 +13,5 @@ pre-commit:
             echo "意図的に行う場合は LEFTHOOK=0 git commit ..."
             exit 1 ;;
         esac
-    01_format:
-      run: bun run format:check
-    02_typecheck:
-      run: bun run typecheck
-    03_lint:
-      run: bun run lint
-    04_lint-md:
-      run: bun run lint:md
-    05_test:
-      run: bun run test
+    01_check:
+      run: mise run check
