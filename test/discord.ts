@@ -93,8 +93,8 @@ export class FakeDiscord {
   nsfw = false;
   // チャンネルにあるメッセージ (古い順)。
   history: { id: string; author: { id: string } }[] = [];
-  // 要求ごとに応答を差し替える。undefined を返した要求には、成功の応答を返す。
-  answer: (request: Sent) => Answer | undefined = () => undefined;
+  // 要求ごとに応答を差し替えるか、返すのを待たせる。undefined を返した要求には、成功の応答を返す。
+  answer: (request: Sent) => Answer | undefined | Promise<undefined> = () => undefined;
   private nextId = Number(FIRST_REPLY);
   private pending = 0;
   private readonly internals: Internals;
@@ -157,7 +157,7 @@ export class FakeDiscord {
       files: [...(form?.values() ?? [])].flatMap((v) => (v instanceof File ? [v.name] : [])),
     };
     this.sent.push(request);
-    const { status, body } = this.answer(request) ?? this.success(request);
+    const { status, body } = (await this.answer(request)) ?? this.success(request);
     // 本文の無い 204 に Content-Type を付けると、discord.js が JSON として読もうとして失敗する。
     const response =
       status === 204 ? new Response(null, { status }) : Response.json(body, { status });
@@ -230,13 +230,17 @@ export class FakeDiscord {
     customId: string,
     user = POSTER,
     permissions = 0n,
-    reply: object = botReply(FIRST_REPLY),
+    reply: { channel_id: string } = botReply(FIRST_REPLY),
   ): void {
     this.interact(user, permissions, {
       type: InteractionType.MessageComponent,
       app_permissions: String(SEND | ATTACH),
       data: { custom_id: customId, component_type: ComponentType.Button },
       message: reply,
+      channel: {
+        id: reply.channel_id,
+        type: reply.channel_id === THREAD ? ChannelType.PublicThread : ChannelType.GuildText,
+      },
     });
   }
 
