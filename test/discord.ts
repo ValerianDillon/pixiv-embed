@@ -16,16 +16,18 @@ import type { Artwork } from "../src/artwork";
 import type { BotDeps } from "../src/bot";
 import { createClient, EMBED_COMMAND } from "../src/bot";
 
-export const BOT = "500";
-export const POSTER = "600";
-export const OTHER = "700";
+// ログに出ないことを確認する ID は、ログのほかの数 (HTTP の状態など) と一致しないように、実際の ID に近い桁数にする。
+export const BOT = "500000000000000000";
+export const POSTER = "600000000000000000";
+export const OTHER = "700000000000000000";
 const GUILD = "100";
-export const CHANNEL = "200";
+export const CHANNEL = "200000000000000000";
 export const THREAD = "300";
+export const DM = "400";
 // メニューと削除のボタンの試験で、作品の URL を貼った元のメッセージ。
-export const ORIGINAL = "4000";
+export const ORIGINAL = "4000000000000000";
 // bot が最初に送る返信の ID。続きは 1 ずつ増える。
-export const FIRST_REPLY = "5001";
+export const FIRST_REPLY = "5000000000000001";
 
 export const SEND = P.ViewChannel | P.ReadMessageHistory | P.SendMessages | P.SendMessagesInThreads;
 export const ATTACH = P.AttachFiles;
@@ -89,8 +91,8 @@ export class FakeDiscord {
   readonly sent: Sent[] = [];
   // チャンネルの年齢制限。GET /channels/<id> の応答になる。
   nsfw = false;
-  // GET /channels/<id>/messages の応答 (古い順)。
-  history: unknown[] = [];
+  // チャンネルにあるメッセージ (古い順)。
+  history: { id: string }[] = [];
   // 要求ごとに応答を差し替える。undefined を返した要求には、成功の応答を返す。
   answer: (request: Sent) => Answer | undefined = () => undefined;
   private nextId = Number(FIRST_REPLY);
@@ -162,7 +164,8 @@ export class FakeDiscord {
   private success({ method, path }: Sent): Answer {
     if (method === "DELETE" || path.includes("/callback")) return { status: 204 };
     if (method === "GET") {
-      if (path.includes("/messages?")) return { status: 200, body: this.history.toReversed() };
+      const [, query] = path.split("/messages?");
+      if (query !== undefined) return { status: 200, body: this.messagesAfter(query) };
       return path === `/channels/${THREAD}`
         ? { status: 200, body: { type: ChannelType.PublicThread, parent_id: CHANNEL } }
         : { status: 200, body: { type: ChannelType.GuildText, nsfw: this.nsfw } };
@@ -172,6 +175,14 @@ export class FakeDiscord {
     return { status: 200, body: message(id, "", BOT) };
   }
 
+  // 本物と同じく、after より後の古いものから limit 件を、新しい順に返す。
+  private messagesAfter(query: string): object[] {
+    const params = new URLSearchParams(query);
+    const after = BigInt(params.get("after") ?? 0);
+    const later = this.history.filter(({ id }) => BigInt(id) > after);
+    return later.slice(0, Number(params.get("limit"))).toReversed();
+  }
+
   // 取得も送信もすぐに返る偽物なので、残っている処理が無く、イベントループが続けて 20 回まわるあいだ何も送らなければ、
   // 終わったとみなす。
   async settle(): Promise<void> {
@@ -179,6 +190,15 @@ export class FakeDiscord {
       const before = this.sent.length;
       await new Promise(setImmediate);
       quiet = this.pending === 0 && this.sent.length === before ? quiet + 1 : 0;
+    }
+  }
+
+  // 処理が終わらないうちに確認する試験のために、condition が成り立つまで待つ。
+  static async until(condition: () => boolean): Promise<void> {
+    const deadline = performance.now() + 2000;
+    while (!condition()) {
+      if (performance.now() > deadline) throw new Error("条件が成り立たない");
+      await new Promise(setImmediate);
     }
   }
 
@@ -232,6 +252,15 @@ export class FakeDiscord {
     this.internals.actions.GuildRoleUpdate.handle({ guild_id: GUILD, role: everyone(permissions) });
   }
 
+  // DM のチャンネルを、bot が知っている状態にする。
+  addDm(): void {
+    addTo(this.client.channels, {
+      id: DM,
+      type: ChannelType.DM,
+      recipients: [userOf(POSTER)],
+    });
+  }
+
   addThread(locked: boolean): void {
     this.internals.actions.ThreadCreate.handle({
       id: THREAD,
@@ -275,7 +304,7 @@ export class FakeDiscord {
   }
 }
 
-function message(id: string, content: string, author: string, extra: object = {}): object {
+function message(id: string, content: string, author: string, extra: object = {}) {
   return {
     id,
     channel_id: CHANNEL,
@@ -293,13 +322,18 @@ function message(id: string, content: string, author: string, extra: object = {}
 }
 
 // bot が元のメッセージに返した返信。originalId が null なら、元のメッセージへの参照を持たない。
-export function botReply(id: string, originalId: string | null = ORIGINAL): object {
+export function botReply(id: string, originalId: string | null = ORIGINAL) {
   return message(id, "", BOT, {
     type: MessageType.Reply,
     ...(originalId !== null && {
       message_reference: { message_id: originalId, channel_id: CHANNEL, guild_id: GUILD },
     }),
   });
+}
+
+// 返信の本文の文字。
+export function textOf(reply: Sent | undefined): string {
+  return JSON.stringify(reply?.body.components ?? []);
 }
 
 // 返信の最後の行にある削除のボタンの custom_id。ボタンが無ければ null。
