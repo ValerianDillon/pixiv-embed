@@ -14,12 +14,15 @@ export const TEXT_MAX_CHARS = 4000;
 // 押した人がその人かを確認する。複数の返信に分けた作品では、最後の返信のボタンにだけ 1 通目の返信の ID も付け、
 // 押されたら 1 通目からそのボタンの返信までの、bot が同じ元のメッセージに返した返信をまとめて消す。
 // 1 つのメッセージには同時に 1 つの処理だけが返信し (src/bot.ts の answering)、作品を順に処理するので、その範囲には
-// その作品の返信だけがある。
+// その作品の返信だけがある。続きを止めたときの短い返信のボタンには、元のメッセージの ID も付ける。元のメッセージが消されて
+// いると、短い返信は返信ではない普通のメッセージになり、返信先からは読めないため。
 export const DELETE_BUTTON_PREFIX = "pixiv-embed:delete:";
 
-// 複数の返信に分けた作品の、まとめて消す範囲の始まり。
+// 複数の返信に分けた作品の、まとめて消す返信の条件。1 通目から、押された返信までを範囲とする。
 export interface ReplyGroup {
   firstId: string;
+  // 作品の返信が返信している、元のメッセージ。短い返信のボタンにだけあり、無ければ押された返信の返信先を使う。
+  originalId?: string;
 }
 
 export interface DeleteTarget {
@@ -32,11 +35,14 @@ const SNOWFLAKE = /^\d{1,20}$/;
 // custom_id から、押せる人と消す範囲を読む。形が違えば null を返す。
 export function parseDeleteId(customId: string): DeleteTarget | null {
   if (!customId.startsWith(DELETE_BUTTON_PREFIX)) return null;
-  const [posterId = "", firstId, ...rest] = customId.slice(DELETE_BUTTON_PREFIX.length).split(":");
+  const [posterId = "", firstId, originalId, ...rest] = customId
+    .slice(DELETE_BUTTON_PREFIX.length)
+    .split(":");
   if (!SNOWFLAKE.test(posterId) || rest.length > 0) return null;
   if (firstId === undefined) return { posterId, group: null };
   if (!SNOWFLAKE.test(firstId)) return null;
-  return { posterId, group: { firstId } };
+  if (originalId === undefined) return { posterId, group: { firstId } };
+  return SNOWFLAKE.test(originalId) ? { posterId, group: { firstId, originalId } } : null;
 }
 
 const NAMED_ENTITIES: Record<string, string> = {
@@ -276,7 +282,6 @@ export function deleteRow(
   posterId: string,
   group: ReplyGroup | null = null,
 ): APIMessageTopLevelComponent {
-  const suffix = group === null ? "" : `:${group.firstId}`;
   return {
     type: ComponentType.ActionRow,
     components: [
@@ -284,7 +289,9 @@ export function deleteRow(
         type: ComponentType.Button,
         style: ButtonStyle.Secondary,
         label: "削除",
-        custom_id: `${DELETE_BUTTON_PREFIX}${posterId}${suffix}`,
+        custom_id: [`${DELETE_BUTTON_PREFIX}${posterId}`, group?.firstId, group?.originalId]
+          .filter((part) => part !== undefined)
+          .join(":"),
       },
     ],
   };
