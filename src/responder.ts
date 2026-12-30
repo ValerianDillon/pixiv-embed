@@ -61,12 +61,14 @@ export async function buildReply(
 ): Promise<Reply | null> {
   const artwork = await loader.load(ref.id);
   if (artwork === null) return null;
-  const adult = await ctx.ageRestricted();
+  // 全年齢の作品の返信はチャンネルの年齢制限で変わらないので、問い合わせない。問い合わせると、API への要求が増え、
+  // Discord が応えないあいだは締め切りまで返信を待たせる。
+  const adult = !showsFullContent(artwork.illust, false) && (await ctx.ageRestricted());
   const reply = await compose(ref, artwork, ctx, adult, fetchImg);
   // 画像を取るあいだ (最大で数十秒) にチャンネルの年齢制限が外されたら、年齢制限の無いチャンネルとして組み直す。
   // この確認から Discord が受け付けるまで (discord.js の送信の順番待ちと 429 の後の送り直しを含む) に外された場合は防げない。
   // Discord の API には、チャンネルの状態を条件にした送信が無いため。
-  if (adult && !showsFullContent(artwork.illust, false) && !(await ctx.ageRestricted())) {
+  if (adult && !(await ctx.ageRestricted())) {
     return compose(ref, artwork, ctx, false, fetchImg);
   }
   return reply;

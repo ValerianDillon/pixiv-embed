@@ -133,21 +133,22 @@ describe("buildReply", () => {
     expect(json).not.toContain("attachment://");
   });
 
-  test("全年齢の作品は、年齢制限が外されても取り直さない", async () => {
-    let restricted = true;
-    const { fetcher, requests } = imagesOf();
-    const flipping: ImageFetcher = async (path, artwork) => {
-      restricted = false;
-      return fetcher(path, artwork);
+  test("全年齢の作品では、続きの返信を含めて、チャンネルの年齢制限を問い合わせない", async () => {
+    let asked = 0;
+    const ageRestricted = async () => {
+      asked += 1;
+      return false;
     };
     const reply = await buildReply(
-      { id: "900000003", page: null },
-      loaderOf({ illust: tall, pages: tallPages }),
-      { ...plain, ageRestricted: async () => restricted },
-      flipping,
+      { id: "900000002", page: null },
+      loaderOf({ illust: many, pages: manyPages }),
+      { ...plain, ageRestricted },
+      imagesOf().fetcher,
     );
-    expect(requests).toHaveLength(2);
-    expect(reply?.files).toHaveLength(2);
+    const parts = await drain(reply);
+    expect(reply?.files).toHaveLength(10);
+    expect(parts.map((p) => p?.payload.files.length)).toEqual([4]);
+    expect(asked).toBe(0);
   });
 
   test("1 通の合計の上限に入らない画像は次の返信に回す", async () => {
