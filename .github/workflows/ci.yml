@@ -38,9 +38,9 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/repo" --workdir /repo \
             docker.io/rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color
-      - uses: zizmorcore/zizmor-action@cc914d7f3750a2d13d75c7f184a1060aa0e9d482 # v0.6.4
+      - uses: zizmorcore/zizmor-action@1e39f8d373aa54ec2f761ee0c382a90848d21b38 # v0.10.0
         with:
-          version: "1.30.1"
+          version: "1.34.0"
           advanced-security: false
           online-audits: false
 
