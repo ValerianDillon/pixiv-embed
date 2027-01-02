@@ -1,13 +1,13 @@
 # 依存の取得はシェルが要るので slim で行い、実行は同じバージョンの distroless で行う。
 # distroless はシェル、apt、perl などを持たず、bun が読み込む libc 以外の Debian パッケージの脆弱性を抱えない。
-FROM oven/bun:1.4.5-slim@sha256:b780593f3e10918cbdaec3d5a08d52224b9198069a65eb47812085c2ec007643 AS install
+FROM oven/bun:1.5.0-slim@sha256:87bb0c95059d336a4f0eeb75385e4035a6027e7323ac0d91587c2fa83e44123d AS install
 RUN mkdir -p /temp/prod
 # bun.lock は各パッケージの取得元の URL を持つので、手元と同じ取得元から取る。
 COPY package.json bun.lock /temp/prod/
 # --ignore-scripts: prepare (lefthook install) は開発用で、本番イメージでは要らず、devDependency が無いので失敗する。
 RUN cd /temp/prod && bun install --frozen-lockfile --production --ignore-scripts
 
-FROM oven/bun:1.4.5-distroless@sha256:3a210956422ad81cf7532e1fc1f2eb9275d6ef4c2337a9d25d530f798e80726a AS release
+FROM oven/bun:1.5.0-distroless@sha256:68cb4fac8a13b70a8f4921ef471fef7978959debf5b7381210665a873b354df2 AS release
 WORKDIR /app
 # distroless には bun ユーザーが無いので、slim の bun ユーザーと同じ 1000:1000 を数値で指定する。
 COPY --from=install --chown=1000:1000 /temp/prod/node_modules node_modules
