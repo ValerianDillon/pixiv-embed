@@ -521,6 +521,11 @@ export interface BotDeps {
   version?: string;
 }
 
+// 埋め込みの見張りで、応えた作品かを比べる値。ページの違う URL は、extractLinks と同じく別のリンクとして扱う。
+function refKey(ref: ArtworkRef): string {
+  return `${ref.id}/${ref.page}`;
+}
+
 export function createClient(deps: BotDeps): Client {
   const client = new Client({
     // 接続のあとに ClientUser#setActivity で設定すると、接続し直して新しいセッションを始めたときの IDENTIFY に載らず、表示が消える。
@@ -568,7 +573,7 @@ export function createClient(deps: BotDeps): Client {
   // 最後の返信までの、同じ元のメッセージへの bot の返信をまとめて消すので、別の処理 (別の利用者がメニューで出させた
   // 返信) が間に入ると、その返信も消してしまうため。
   const answering = new Set<string>();
-  // 埋め込みを消した元のメッセージの ID ごとの、bot が応えた作品の ID と、消し直せる残りの回数。メッセージそのものは持たない。
+  // 埋め込みを消した元のメッセージの ID ごとの、bot が応えた作品とページと、消し直せる残りの回数。メッセージそのものは持たない。
   const watched = new Map<
     string,
     { answered: ReadonlySet<string>; left: number; timer: NodeJS.Timeout }
@@ -721,7 +726,7 @@ export function createClient(deps: BotDeps): Client {
     const timer = setTimeout(() => watched.delete(id), EMBED_WATCH_MS);
     timer.unref();
     watched.set(id, {
-      answered: new Set(artworks.map((a) => a.id)),
+      answered: new Set(artworks.map(refKey)),
       left: MAX_RESUPPRESS,
       timer,
     });
@@ -735,7 +740,7 @@ export function createClient(deps: BotDeps): Client {
     if (watch === undefined || message.embeds.length === 0 || !message.inGuild()) return;
     // 投稿した人が本文を書き換えて、bot が応えていないリンクを足していたら、その埋め込みは消さない。
     const links = extractLinks(message.content);
-    if (links.hasOtherLinks || links.artworks.some((a) => !watch.answered.has(a.id))) return;
+    if (links.hasOtherLinks || links.artworks.some((a) => !watch.answered.has(refKey(a)))) return;
     const me = client.user;
     const needed = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ManageMessages];
     if (me === null || message.channel.permissionsFor(me)?.has(needed) !== true) return;

@@ -704,11 +704,11 @@ describe("元のメッセージの埋め込み", () => {
   });
 
   test("埋め込みを消していないメッセージと、メッセージの管理の権限が外されたチャンネルでは、付いた埋め込みを消さない", async () => {
-    const other = `${ONE} https://example.com/`;
     const discord = new FakeDiscord({ permissions, artworks });
-    discord.post(other);
+    discord.post(`${ONE} https://example.com/`);
     await discord.settle();
-    discord.update(other, { embeds });
+    // 更新後の本文のリンクでは止まらないよう、bot が応えた作品だけに書き換える。
+    discord.update(ONE, { embeds });
     await discord.settle();
     expect(discord.suppressed()).toBe(false);
 
@@ -722,9 +722,13 @@ describe("元のメッセージの埋め込み", () => {
   });
 
   test("投稿した人がほかのリンクを足すか別の作品に替えたら、付いた埋め込みを消さない", async () => {
-    for (const edited of [`${ONE} https://example.com/`, TWO_PAGES]) {
+    for (const [posted, edited] of [
+      [ONE, `${ONE} https://example.com/`],
+      [ONE, TWO_PAGES],
+      [`${TWO_PAGES}/1`, `${TWO_PAGES}/2`],
+    ] as const) {
       const discord = new FakeDiscord({ permissions, artworks });
-      discord.post(ONE);
+      discord.post(posted);
       await discord.settle();
       discord.update(edited, { embeds });
       await discord.settle();
