@@ -54,10 +54,11 @@ const USER_LIMIT = 10;
 const USER_WINDOW_MS = 60 * 1000;
 // 期限を過ぎた回数の記録を捨てる間隔。記録は期限の後、最長でこの時間だけ残る (docs/privacy.md)。
 const SWEEP_INTERVAL_MS = 60 * 1000;
-// 元のメッセージの埋め込みを消した後、後から付く埋め込みを見張る時間。この時間だけメッセージの ID を持つ (docs/privacy.md)。
+// 元のメッセージの埋め込みを消す要求を送ってから、後から付く埋め込みを見張る時間。この時間だけメッセージと作品の ID を持つ
+// (docs/privacy.md)。
 // 埋め込みが付くまでの時間の上限は Discord の文書に無いので、数秒で付く普通の場合に余裕を持たせた値である。
 const EMBED_WATCH_MS = 30 * 1000;
-// 1 つのメッセージで消し直す回数の上限。消す要求も更新の通知を起こすので、Discord が埋め込みを消さずに通知だけを返しても、
+// 1 回の返信の後に消し直す回数の上限。消す要求も更新の通知を起こすので、Discord が埋め込みを消さずに通知だけを返しても、
 // 要求を繰り返さないため。
 const MAX_RESUPPRESS = 3;
 
@@ -567,8 +568,11 @@ export function createClient(deps: BotDeps): Client {
   // 最後の返信までの、同じ元のメッセージへの bot の返信をまとめて消すので、別の処理 (別の利用者がメニューで出させた
   // 返信) が間に入ると、その返信も消してしまうため。
   const answering = new Set<string>();
-  // 埋め込みを消した元のメッセージの ID と、消し直せる残りの回数。メッセージそのものは持たない。
-  const watched = new Map<string, { left: number; timer: NodeJS.Timeout }>();
+  // 埋め込みを消した元のメッセージの ID ごとの、bot が応えた作品の ID と、消し直せる残りの回数。メッセージそのものは持たない。
+  const watched = new Map<
+    string,
+    { answered: ReadonlySet<string>; left: number; timer: NodeJS.Timeout }
+  >();
   setInterval(() => rate.sweep(), SWEEP_INTERVAL_MS).unref();
   const fetchImg = deps.fetchImage ?? cachingFetcher(fetchImage);
 
@@ -694,7 +698,7 @@ export function createClient(deps: BotDeps): Client {
       permissions.canSuppressEmbeds()
     ) {
       // 要求の応答より先に埋め込みの付いた通知が届きうるので、要求の前から見張る。
-      watchEmbeds(message.id);
+      watchEmbeds(message.id, links.artworks);
       try {
         await message.suppressEmbeds(true);
         tally("embed.suppressed");
@@ -712,11 +716,15 @@ export function createClient(deps: BotDeps): Client {
     watched.delete(id);
   }
 
-  function watchEmbeds(id: string): void {
+  function watchEmbeds(id: string, artworks: readonly ArtworkRef[]): void {
     unwatchEmbeds(id);
     const timer = setTimeout(() => watched.delete(id), EMBED_WATCH_MS);
     timer.unref();
-    watched.set(id, { left: MAX_RESUPPRESS, timer });
+    watched.set(id, {
+      answered: new Set(artworks.map((a) => a.id)),
+      left: MAX_RESUPPRESS,
+      timer,
+    });
   }
 
   // Discord は URL の埋め込みをメッセージの後から作る。作り終える前に SUPPRESS_EMBEDS を付けると、要求が成功しても、
@@ -725,6 +733,9 @@ export function createClient(deps: BotDeps): Client {
   async function handleUpdate(message: Message): Promise<void> {
     const watch = watched.get(message.id);
     if (watch === undefined || message.embeds.length === 0 || !message.inGuild()) return;
+    // 投稿した人が本文を書き換えて、bot が応えていないリンクを足していたら、その埋め込みは消さない。
+    const links = extractLinks(message.content);
+    if (links.hasOtherLinks || links.artworks.some((a) => !watch.answered.has(a.id))) return;
     const me = client.user;
     const needed = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ManageMessages];
     if (me === null || message.channel.permissionsFor(me)?.has(needed) !== true) return;
@@ -734,7 +745,8 @@ export function createClient(deps: BotDeps): Client {
       await message.suppressEmbeds(true);
       tally("embed.resuppressed");
     } catch (error) {
-      unwatchEmbeds(message.id);
+      // 要求を待つあいだに、メニューのコマンドの返信が新しい見張りを始めていたら、それは続ける。
+      if (watched.get(message.id) === watch) unwatchEmbeds(message.id);
       tally("embed.suppressFailed");
       console.warn(`元のメッセージに後から付いた埋め込みを消せない (${errorName(error)})`);
     }
