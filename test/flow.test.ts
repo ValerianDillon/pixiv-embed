@@ -1,7 +1,7 @@
 // メッセージ、メニューのコマンド、削除のボタンを受けてから、Discord に何を送るか (送らないか) の試験。
 
 import type { Mock } from "bun:test";
-import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
 
 import {
   InteractionResponseType,
@@ -649,6 +649,134 @@ describe("元のメッセージの埋め込み", () => {
     discord.post(MANY);
     await discord.settle();
     expect(discord.suppressed()).toBe(true);
+  });
+
+  const embeds = [{ type: "link", url: ONE }];
+
+  test("消した後に付いた埋め込みを、3 回まで消し直す", async () => {
+    const discord = new FakeDiscord({ permissions, artworks });
+    discord.post(ONE);
+    await discord.settle();
+    discord.update(ONE);
+    await discord.settle();
+    expect(discord.suppressions()).toBe(1);
+    for (const total of [2, 3, 4, 4]) {
+      discord.update(ONE, { embeds, flags: MessageFlags.SuppressEmbeds });
+      await discord.settle();
+      expect(discord.suppressions()).toBe(total);
+    }
+    expect(discord.sent.at(-1)?.body.flags).toBe(MessageFlags.SuppressEmbeds);
+  });
+
+  test("消す要求の応答を待つあいだに付いた埋め込みも消し直す", async () => {
+    const discord = new FakeDiscord({ permissions, artworks });
+    let updated = false;
+    discord.answer = ({ method }) => {
+      if (method === "PATCH" && !updated) {
+        updated = true;
+        discord.update(ONE, { embeds });
+      }
+      return undefined;
+    };
+    discord.post(ONE);
+    await discord.settle();
+    expect(discord.suppressions()).toBe(2);
+  });
+
+  test("30 秒を過ぎて付いた埋め込みは消し直さない", async () => {
+    for (const [elapsed, total] of [
+      [29_999, 2],
+      [30_000, 1],
+    ] as const) {
+      const discord = new FakeDiscord({ permissions, artworks });
+      jest.useFakeTimers();
+      try {
+        discord.post(ONE);
+        await discord.settle();
+        jest.advanceTimersByTime(elapsed);
+        discord.update(ONE, { embeds });
+        await discord.settle();
+      } finally {
+        jest.useRealTimers();
+      }
+      expect(discord.suppressions()).toBe(total);
+    }
+  });
+
+  test("埋め込みを消していないメッセージと、メッセージの管理の権限が外されたチャンネルでは、付いた埋め込みを消さない", async () => {
+    const discord = new FakeDiscord({ permissions, artworks });
+    discord.post(`${ONE} https://example.com/`);
+    await discord.settle();
+    // 更新後の本文のリンクでは止まらないよう、bot が応えた作品だけに書き換える。
+    discord.update(ONE, { embeds });
+    await discord.settle();
+    expect(discord.suppressed()).toBe(false);
+
+    const revoked = new FakeDiscord({ permissions, artworks });
+    revoked.post(ONE);
+    await revoked.settle();
+    revoked.setPermissions(SEND | ATTACH);
+    revoked.update(ONE, { embeds });
+    await revoked.settle();
+    expect(revoked.suppressions()).toBe(1);
+  });
+
+  test("投稿した人がほかのリンクを足すか別の作品に替えたら、付いた埋め込みを消さない", async () => {
+    for (const [posted, edited] of [
+      [ONE, `${ONE} https://example.com/`],
+      [ONE, TWO_PAGES],
+      [`${TWO_PAGES}/1`, `${TWO_PAGES}/2`],
+    ] as const) {
+      const discord = new FakeDiscord({ permissions, artworks });
+      discord.post(posted);
+      await discord.settle();
+      discord.update(edited, { embeds });
+      await discord.settle();
+      expect(discord.suppressions()).toBe(1);
+    }
+  });
+
+  test("前の消し直しが失敗しても、メニューの返信で始めた見張りは続ける", async () => {
+    const discord = new FakeDiscord({ permissions, artworks });
+    discord.post(ONE);
+    await discord.settle();
+    const held = Promise.withResolvers<undefined>();
+    let waiting = false;
+    discord.answer = ({ method, path }) => {
+      if (method !== "PATCH" || !path.endsWith(ORIGINAL) || waiting) return undefined;
+      waiting = true;
+      return held.promise;
+    };
+    const lines = await warningsOf(async () => {
+      discord.update(ONE, { embeds });
+      await FakeDiscord.until(() => waiting);
+      discord.command(ONE, permissions);
+      await FakeDiscord.until(() => discord.replies().length === 2);
+      // 返信の応答を受けて、新しい見張りが始まるまで待つ。その消す要求は、前の要求が終わるまで discord.js が送らない。
+      for (let i = 0; i < 20; i += 1) await new Promise(setImmediate);
+      held.reject(new Error("切断"));
+      await discord.settle();
+    });
+    expect(lines).toEqual(["元のメッセージに後から付いた埋め込みを消せない (Error)"]);
+    const before = discord.suppressions();
+    discord.update(ONE, { embeds });
+    await discord.settle();
+    expect(discord.suppressions()).toBe(before + 1);
+  });
+
+  test("消し直しを Discord が拒否したら、ログに出して見張りをやめる", async () => {
+    const discord = new FakeDiscord({ permissions, artworks });
+    discord.post(ONE);
+    await discord.settle();
+    discord.answer = ({ method }) => (method === "PATCH" ? denied : undefined);
+    const lines = await warningsOf(async () => {
+      for (let i = 0; i < 2; i += 1) {
+        discord.update(ONE, { embeds });
+        await discord.settle();
+      }
+    });
+    expect(discord.suppressions()).toBe(2);
+    expect(lines).toEqual(["元のメッセージに後から付いた埋め込みを消せない (50013)"]);
   });
 
   test("Discord が拒否しても、メニューのコマンドの応答を終える", async () => {
