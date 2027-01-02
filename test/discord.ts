@@ -2,11 +2,12 @@
 // discord.js は本物を使い、Gateway の packet の代わりに同じ形のデータを渡して、REST の送信だけを置き換える。
 // src/bot.ts の内部の関数に依らないので、中の構造を変えても試験を書き直さずに済む。
 
-import type { Client, RESTOptions } from "discord.js";
+import type { Client, Message, RESTOptions } from "discord.js";
 import {
   ApplicationCommandType,
   ChannelType,
   ComponentType,
+  Events,
   InteractionType,
   MessageType,
   PermissionFlagsBits as P,
@@ -59,7 +60,7 @@ interface Options {
 interface Internals {
   user: unknown;
   actions: Record<
-    "MessageCreate" | "InteractionCreate" | "GuildRoleUpdate" | "ThreadCreate",
+    "MessageCreate" | "MessageUpdate" | "InteractionCreate" | "GuildRoleUpdate" | "ThreadCreate",
     { handle: (data: unknown) => unknown }
   >;
 }
@@ -226,6 +227,15 @@ export class FakeDiscord {
     this.internals.actions.MessageCreate.handle(message(ORIGINAL, content, POSTER, extra));
   }
 
+  // 元のメッセージが更新された通知を届ける。discord.js の MESSAGE_UPDATE の handler と同じく、更新前と更新後が揃ったときだけ
+  // イベントを出す。
+  update(content: string, extra: object = {}): void {
+    const { old, updated } = this.internals.actions.MessageUpdate.handle(
+      message(ORIGINAL, content, POSTER, extra),
+    ) as { old?: Message<true>; updated?: Message<true> };
+    if (old && updated) this.client.emit(Events.MessageUpdate, old, updated);
+  }
+
   // OTHER が、content のメッセージでメニューのコマンドを使う。permissions は Discord が interaction に付ける bot の権限。
   command(content: string, permissions: bigint = SEND | ATTACH, extra: object = {}): void {
     this.interact(OTHER, 0n, {
@@ -328,7 +338,13 @@ export class FakeDiscord {
 
   // 元のメッセージの埋め込みを消したか。
   suppressed(): boolean {
-    return this.requests().includes(`PATCH /channels/${CHANNEL}/messages/${ORIGINAL}`);
+    return this.suppressions() > 0;
+  }
+
+  // 元のメッセージの埋め込みを消す要求の数。
+  suppressions(): number {
+    const request = `PATCH /channels/${CHANNEL}/messages/${ORIGINAL}`;
+    return this.requests().filter((r) => r === request).length;
   }
 }
 

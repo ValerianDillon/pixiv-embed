@@ -27,6 +27,7 @@ import {
   MessageFlags,
   MessagePayload,
   Options,
+  Partials,
   PermissionFlagsBits,
   RESTEvents,
   Routes,
@@ -53,6 +54,12 @@ const USER_LIMIT = 10;
 const USER_WINDOW_MS = 60 * 1000;
 // 期限を過ぎた回数の記録を捨てる間隔。記録は期限の後、最長でこの時間だけ残る (docs/privacy.md)。
 const SWEEP_INTERVAL_MS = 60 * 1000;
+// 元のメッセージの埋め込みを消した後、後から付く埋め込みを見張る時間。この時間だけメッセージの ID を持つ (docs/privacy.md)。
+// 埋め込みが付くまでの時間の上限は Discord の文書に無いので、数秒で付く普通の場合に余裕を持たせた値である。
+const EMBED_WATCH_MS = 30 * 1000;
+// 1 つのメッセージで消し直す回数の上限。消す要求も更新の通知を起こすので、Discord が埋め込みを消さずに通知だけを返しても、
+// 要求を繰り返さないため。
+const MAX_RESUPPRESS = 3;
 
 // メンションによる通知をすべて止め、返信先の人への通知も止める。
 // pixiv の作品名や本文の @everyone や @here は、Markdown の打ち消しでは止まらないため。
@@ -529,6 +536,8 @@ export function createClient(deps: BotDeps): Client {
     // サーバ、チャンネル、ロールと、bot 自身である。既定ではメッセージを
     // チャンネルごとに 200 件、送り手を上限なく保持し、pixiv の URL の無いメッセージのものも残る。
     // MessageCreate は保持しなくても届く。bot 自身のメンバーは、チャンネルの権限を求めるのに要るので残す。
+    // メッセージを保持しないので、これが無いと discord.js は MessageUpdate を出さない。
+    partials: [Partials.Message],
     // 送り直した要求を Discord が同じ返信と見分けられるよう、返信ごとに nonce を付けて、重複を受け付けないようにさせる。
     enforceNonce: true,
     rest: { rejectOnRateLimit: rejectLongRateLimit },
@@ -558,6 +567,8 @@ export function createClient(deps: BotDeps): Client {
   // 最後の返信までの、同じ元のメッセージへの bot の返信をまとめて消すので、別の処理 (別の利用者がメニューで出させた
   // 返信) が間に入ると、その返信も消してしまうため。
   const answering = new Set<string>();
+  // 埋め込みを消した元のメッセージの ID と、消し直せる残りの回数。メッセージそのものは持たない。
+  const watched = new Map<string, { left: number; timer: NodeJS.Timeout }>();
   setInterval(() => rate.sweep(), SWEEP_INTERVAL_MS).unref();
   const fetchImg = deps.fetchImage ?? cachingFetcher(fetchImage);
 
@@ -682,15 +693,51 @@ export function createClient(deps: BotDeps): Client {
       !links.hasOtherLinks &&
       permissions.canSuppressEmbeds()
     ) {
+      // 要求の応答より先に埋め込みの付いた通知が届きうるので、要求の前から見張る。
+      watchEmbeds(message.id);
       try {
         await message.suppressEmbeds(true);
         tally("embed.suppressed");
       } catch (error) {
+        unwatchEmbeds(message.id);
         tally("embed.suppressFailed");
         console.warn(`元のメッセージの埋め込みを消せない (${errorName(error)})`);
       }
     }
     return outcome;
+  }
+
+  function unwatchEmbeds(id: string): void {
+    clearTimeout(watched.get(id)?.timer);
+    watched.delete(id);
+  }
+
+  function watchEmbeds(id: string): void {
+    unwatchEmbeds(id);
+    const timer = setTimeout(() => watched.delete(id), EMBED_WATCH_MS);
+    timer.unref();
+    watched.set(id, { left: MAX_RESUPPRESS, timer });
+  }
+
+  // Discord は URL の埋め込みをメッセージの後から作る。作り終える前に SUPPRESS_EMBEDS を付けると、要求が成功しても、
+  // 後から埋め込みが付くことがある (https://github.com/discord/discord-api-docs/issues/4442)。付いたら消し直す。
+  // フラグの有無は見ない。同じ Issue で、フラグの付いたメッセージにも埋め込みが残ると報告されているため。
+  async function handleUpdate(message: Message): Promise<void> {
+    const watch = watched.get(message.id);
+    if (watch === undefined || message.embeds.length === 0 || !message.inGuild()) return;
+    const me = client.user;
+    const needed = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ManageMessages];
+    if (me === null || message.channel.permissionsFor(me)?.has(needed) !== true) return;
+    watch.left -= 1;
+    if (watch.left === 0) unwatchEmbeds(message.id);
+    try {
+      await message.suppressEmbeds(true);
+      tally("embed.resuppressed");
+    } catch (error) {
+      unwatchEmbeds(message.id);
+      tally("embed.suppressFailed");
+      console.warn(`元のメッセージに後から付いた埋め込みを消せない (${errorName(error)})`);
+    }
   }
 
   async function handleMessage(message: Message): Promise<void> {
@@ -758,6 +805,11 @@ export function createClient(deps: BotDeps): Client {
   client.on(Events.MessageCreate, (message) => {
     handleMessage(message).catch((error: unknown) => {
       console.warn(`メッセージを処理できない (${errorName(error)})`);
+    });
+  });
+  client.on(Events.MessageUpdate, (_old, message) => {
+    handleUpdate(message).catch((error: unknown) => {
+      console.warn(`メッセージの更新を処理できない (${errorName(error)})`);
     });
   });
   client.on(Events.InteractionCreate, (interaction) => {
